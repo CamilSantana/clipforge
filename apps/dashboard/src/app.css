@@ -37,3 +37,13 @@ html, body { background: var(--color-ink); color: #ecebf6; }
 .card { transition: transform .2s, border-color .2s; }
 .card:hover { transform: translateY(-3px); border-color: #4c3d8f; }
 @media (prefers-reduced-motion: reduce) { .line, .bar { animation: none; } .card:hover { transform: none; } }
+
+@keyframes ping { 75%,100% { transform: scale(1.9); opacity: 0 } }
+.ping { animation: ping 1.8s cubic-bezier(0,0,.2,1) infinite; }
+@media (prefers-reduced-motion: reduce) { .ping { animation: none; } }
+
+/* Barras de desplazamiento finas y oscuras (Edge/Chrome/Firefox). */
+* { scrollbar-width: thin; scrollbar-color: #2e2b4a transparent; }
+*:hover { scrollbar-color: #4c3d8f transparent; }
+.nice-scroll { scrollbar-width: none; }
+.nice-scroll::-webkit-scrollbar { display: none; }

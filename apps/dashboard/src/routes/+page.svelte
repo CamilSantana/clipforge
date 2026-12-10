@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import Clipy from '#lib/components/Clipy.svelte';
   import {
     api, ApiError, clearToken, getToken, saveToken,
     type AccountRow, type AuditRow, type ClipDetail, type ClipRow, type InboxRow, type JobRow, type Overview,
@@ -43,8 +42,12 @@
       : (overview.jobs.running ?? 0) > 0 ? 'working' : 'idle',
   );
   const moodTitle = $derived(
-    mood === 'paused' ? 'Clipy está en pausa' : mood === 'alert' ? 'Clipy necesita que mires algo'
-      : mood === 'working' ? 'Clipy está trabajando' : 'Clipy está listo',
+    mood === 'paused' ? 'En pausa' : mood === 'alert' ? 'Necesita que mires algo'
+      : mood === 'working' ? 'Trabajando' : 'Todo listo',
+  );
+  const moodColor = $derived(
+    mood === 'paused' ? 'bg-muted' : mood === 'alert' ? 'bg-bad' : mood === 'working' ? 'bg-cyan'
+      : overview?.dry_run ? 'bg-warn' : 'bg-ok',
   );
   const moodSub = $derived(
     mood === 'working' ? `${overview?.jobs.running ?? 0} trabajo(s) en curso`
@@ -159,7 +162,7 @@
     if (srcForm.mode === 'file') body.file = srcForm.file;
     else body.url = srcForm.url;
     await act(() => api('/api/sources', { method: 'POST', body: JSON.stringify(body) }),
-      'Video en cola: Clipy lo transcribe, busca los mejores momentos y los edita.');
+      'Video en cola: la app lo transcribe, busca los mejores momentos y los edita.');
     srcForm.file = '';
     srcForm.url = '';
   }
@@ -212,7 +215,7 @@
         name: f.name, url: f.url || null, platforms, cpm, max_per_clip: num(f.max_per_clip), min_views: num(f.min_views),
         budget_total: num(f.budget_total), budget_spent: num(f.budget_spent), language: f.language || null, brief: f.brief,
       }),
-    }), 'Campaña añadida. Clipy leyó el brief y sacó sus reglas.');
+    }), 'Campaña añadida. la app leyó el brief y sacó sus reglas.');
     showNewCampaign = false;
   }
   async function connectClipeamos() {
@@ -409,7 +412,9 @@
 
 {#snippet empty(title: string, text: string, phase: string)}
   <div class="flex flex-col items-center gap-3 py-10 text-center">
-    <Clipy mood="idle" size={64} />
+    <div class="grid size-14 place-items-center rounded-2xl border border-line bg-panel2">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#A78BFA" stroke-width="2" aria-hidden="true"><path d="M7 5l11 7-11 7z" /></svg>
+    </div>
     <p class="font-display text-lg font-semibold">{title}</p>
     <p class="max-w-md text-sm text-muted">{text}</p>
     <span class="rounded-full border border-line px-3 py-1 text-xs text-lilac">{phase}</span>
@@ -446,15 +451,15 @@
         </div>
         <span class="font-display text-xl font-bold">ClipForge</span>
       </div>
-      <div class="flex gap-1 overflow-x-auto md:flex-col">
+      <div class="nice-scroll flex min-h-0 gap-0.5 overflow-x-auto md:flex-1 md:flex-col md:overflow-y-auto md:overflow-x-hidden">
         {#each nav.filter((n) => !n.admin || isAdmin) as n (n.id)}
           <button onclick={() => go(n.id)} aria-current={tab === n.id ? 'page' : undefined}
-            class="min-h-11 whitespace-nowrap rounded-xl px-3.5 text-left text-sm font-medium {tab === n.id ? 'bg-[#231F45] text-white shadow-[inset_3px_0_0_#7C5CFF]' : 'text-muted hover:text-white'}">
+            class="min-h-10 shrink-0 whitespace-nowrap rounded-xl px-3.5 text-left text-sm font-medium {tab === n.id ? 'bg-[#231F45] text-white shadow-[inset_3px_0_0_#7C5CFF]' : 'text-muted hover:text-white'}">
             {n.label}
           </button>
         {/each}
       </div>
-      <div class="mt-auto hidden flex-col gap-1.5 rounded-[14px] border border-[#2A2840] bg-[#171628] p-3.5 md:flex">
+      <div class="mt-3 hidden shrink-0 flex-col gap-1.5 rounded-[14px] border border-[#2A2840] bg-[#171628] p-3.5 md:flex">
         <span class="text-xs text-muted">Modo</span>
         {#if overview?.paused}
           <span class="flex items-center gap-2 font-semibold"><span class="size-2 rounded-full bg-muted"></span>En pausa</span>
@@ -480,7 +485,10 @@
           <p class="text-sm text-muted">La app trabaja sola. Tú solo miras.</p>
         </div>
         <div class="flex items-center gap-3.5 rounded-2xl border border-[#2A2840] bg-panel2 py-2.5 pr-4 pl-2.5">
-          <Clipy {mood} />
+          <span class="relative grid size-10 place-items-center" aria-hidden="true">
+            <span class="absolute size-6 rounded-full {moodColor} opacity-25 {mood === 'paused' ? '' : 'ping'}"></span>
+            <span class="size-3 rounded-full {moodColor}"></span>
+          </span>
           <div class="flex flex-col">
             <span class="font-semibold">{moodTitle}</span>
             <span class="text-[13px] text-muted">{moodSub}</span>
@@ -620,7 +628,7 @@
               </div>
             {/each}
           </div>
-          {#if !clips.length}<p class="text-xs text-muted">Importa un video en Pipeline y Clipy sacará los mejores momentos.</p>{/if}
+          {#if !clips.length}<p class="text-xs text-muted">Importa un video en Pipeline y la app sacará los mejores momentos.</p>{/if}
           {#if tab === 'pipeline' && pubs.length}
             <h3 class="mt-2 text-sm font-semibold">Publicaciones</h3>
             <div class="flex flex-col gap-2">
@@ -858,7 +866,7 @@
                 <div><p class="text-[12px] text-muted">Vistas mínimas</p><p class="font-display text-xl font-bold">{campaign.rules?.min_views ?? campaign.min_views ?? '—'}</p></div>
                 <div><p class="text-[12px] text-muted">Presupuesto restante</p><p class="font-display text-xl font-bold">{campaign.budget_total ? money(campaign.budget_total - (campaign.budget_spent ?? 0), 0) : '—'}</p></div>
               </div>
-              <h3 class="mt-2 text-sm font-semibold">Reglas que Clipy cumplirá</h3>
+              <h3 class="mt-2 text-sm font-semibold">Reglas que se cumplirán solas</h3>
               <ul class="flex flex-col gap-1 text-[13px]">
                 {#each campaign.rules?.required_text ?? [] as t (t)}<li>• Texto obligatorio: «{t}»</li>{/each}
                 {#if campaign.rules?.required_hashtags?.length}<li>• Hashtags: {campaign.rules.required_hashtags.join(' ')}</li>{/if}
@@ -887,10 +895,10 @@
               {#if isAdmin}
                 <form class="{panel} flex flex-col gap-2" onsubmit={(e) => { e.preventDefault(); campaignPost('/budget', { budget_spent: Number(budgetSpent.replace(',', '.')) }, 'Presupuesto actualizado.'); }}>
                   <h3 class="text-sm font-semibold">Presupuesto gastado ahora</h3>
-                  <p class="text-[12px] text-muted">Si la campaña no viene de Clipeamos, apúntalo de vez en cuando y Clipy calcula cuándo se acaba.</p>
+                  <p class="text-[12px] text-muted">Si la campaña no viene de Clipeamos, apúntalo de vez en cuando y la app calcula cuándo se acaba.</p>
                   <div class="flex gap-2"><input class="{input} min-w-0 flex-1" inputmode="decimal" bind:value={budgetSpent} required /><button class={btn}>Guardar</button></div>
                 </form>
-                <form class="{panel} flex flex-col gap-2" onsubmit={(e) => { e.preventDefault(); campaignPost('/rejections', { reason: rejectionText }, 'Rechazo anotado: Clipy ajusta las reglas.'); rejectionText = ''; }}>
+                <form class="{panel} flex flex-col gap-2" onsubmit={(e) => { e.preventDefault(); campaignPost('/rejections', { reason: rejectionText }, 'Rechazo anotado: la app ajusta las reglas.'); rejectionText = ''; }}>
                   <h3 class="text-sm font-semibold">¿Te rechazaron un clip?</h3>
                   <textarea class="{input} min-h-20" bind:value={rejectionText} placeholder="Pega el motivo del rechazo" required minlength="2"></textarea>
                   <button class={btn}>Aprender de esto</button>
@@ -975,7 +983,7 @@
       {#if tab === 'tendencias'}
         <section class="flex flex-wrap gap-4">
           <div class="{panel} flex min-w-0 flex-[1_1_320px] flex-col gap-3">
-            <h2 class="font-semibold">Qué mira Clipy</h2>
+            <h2 class="font-semibold">Qué mira la app</h2>
             <p class="text-[13px] text-muted">Cada 12 horas busca en YouTube los Shorts más rápidos de estos temas (con la API oficial, sin descargar nada) y aprende su estilo: duración, emojis, tipo de título, hashtags y hora.</p>
             {#if isAdmin}
               <form class="flex flex-col gap-2" onsubmit={(e) => { e.preventDefault(); act(() => api('/api/trends/settings', { method: 'POST', body: JSON.stringify({ keywords: kwText.split(',').map((k) => k.trim()).filter(Boolean), language: kwLang }) }), 'Temas guardados.'); }}>
