@@ -127,6 +127,35 @@
     token = null;
     overview = null;
   }
+  let syncing = $state(false);
+  async function syncCampaigns() {
+    if (syncing) return;
+    syncing = true;
+    error = '';
+    notice = clipeamosConnected ? 'Leyendo Clipeamos y Content Rewards…' : 'Leyendo Content Rewards…';
+    try {
+      const { job_id } = await api<{ job_id: number }>('/api/campaigns/sync', { method: 'POST' });
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const job = (await api<JobRow[]>('/api/jobs?limit=50')).find((j) => j.id === job_id);
+        if (!job || job.status === 'queued' || job.status === 'running') continue;
+        const r = (job.result ?? {}) as Record<string, { campaigns?: number; error?: string }>;
+        const part = (k: string, label: string) =>
+          r[k] ? (r[k].error ? `${label}: falló (${r[k].error})` : `${label}: ${r[k].campaigns ?? 0} campañas`) : '';
+        notice = job.status === 'done'
+          ? [part('clipeamos', 'Clipeamos'), part('contentrewards', 'Content Rewards')].filter(Boolean).join(' · ') || 'Sincronizado.'
+          : '';
+        if (job.status !== 'done') error = `La sincronización falló: ${job.last_error ?? 'sin detalle'}`;
+        break;
+      }
+      await load();
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'No se pudo sincronizar';
+      notice = '';
+    } finally {
+      syncing = false;
+    }
+  }
   async function act(fn: () => Promise<unknown>, ok: string) {
     try {
       await fn();
@@ -778,10 +807,9 @@
             </div>
             {#if isAdmin}
               <div class="flex flex-wrap gap-2">
-                {#if clipeamosConnected}
-                  <button class={btn} onclick={() => act(() => api('/api/campaigns/sync', { method: 'POST' }), 'Sincronizando Clipeamos…')}>Sincronizar Clipeamos</button>
-                {:else}
-                  <button class={btn} onclick={connectClipeamos}>Conectar Clipeamos</button>
+                <button class={btn} disabled={syncing} onclick={syncCampaigns}>{syncing ? 'Sincronizando…' : 'Sincronizar campañas'}</button>
+                {#if !clipeamosConnected}
+                  <button class="min-h-11 rounded-xl border border-line px-4 text-sm hover:border-violet" onclick={connectClipeamos}>Conectar Clipeamos</button>
                 {/if}
                 <button class="min-h-11 rounded-xl border border-line px-4 text-sm hover:border-violet" onclick={() => (showNewCampaign = !showNewCampaign)}>{showNewCampaign ? 'Cerrar' : 'Añadir a mano'}</button>
               </div>
@@ -814,7 +842,7 @@
                 <div class="flex min-w-0 flex-1 flex-col gap-1.5">
                   <div class="flex flex-wrap items-center gap-2">
                     <span class="font-semibold">{c.name}</span>
-                    <span class="rounded-full border border-line px-2 py-0.5 text-[11px] text-muted">{c.source}</span>
+                    <span class="rounded-full border border-line px-2 py-0.5 text-[11px] text-muted">{({ clipeamos: 'Clipeamos', contentrewards: 'Content Rewards', manual: 'A mano' } as Record<string, string>)[c.source] ?? c.source}</span>
                     {#if c.joined}<span class="rounded-full bg-ok/15 px-2 py-0.5 text-[11px] text-ok">unido</span>{/if}
                     {#if c.status !== 'active'}<span class="rounded-full bg-warn/15 px-2 py-0.5 text-[11px] text-warn">{c.status}</span>{/if}
                   </div>
@@ -842,7 +870,7 @@
                 </div>
               </button>
             {:else}
-              {@render empty('Sin campañas todavía', 'Conecta Clipeamos (solo lectura) o añade una campaña a mano pegando su brief. Content Rewards no tiene API: de momento se añade a mano.', 'Fase 3')}
+              {@render empty('Sin campañas todavía', 'Pulsa Sincronizar campañas: se leen Clipeamos (si está conectado) y Content Rewards. También puedes añadir una a mano pegando su brief.', 'Fase 3')}
             {/each}
           </div>
         </section>

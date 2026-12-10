@@ -63,7 +63,7 @@ export type PubRow = {
   dry_run: boolean; platform: string; account: string; created_at: string;
 };
 export type AccountRow = { id: number; platform: string; handle: string; language: string; status: string; daily_cap: number };
-export type JobRow = { id: number; kind: string; resource: string; status: string; attempts: number; last_error: string | null; created_at: string };
+export type JobRow = { id: number; kind: string; resource: string; status: string; attempts: number; last_error: string | null; result?: Record<string, unknown> | null; created_at: string };
 export type AuditRow = { id: number; at: string; actor: string; action: string; detail: Record<string, unknown> };
 export type SourceRow = {
   id: number; kind: string; title: string; status: string; error: string | null; duration: number | null;

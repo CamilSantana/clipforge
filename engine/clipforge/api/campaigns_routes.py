@@ -198,8 +198,7 @@ def register_campaign_routes(app: FastAPI, state: AppState, ai, mcp, notify) -> 
 
     @app.post("/api/campaigns/sync", status_code=202)
     def sync_now(st: StateDep, device: AdminDep) -> dict:
-        if not mcp.connected():
-            raise HTTPException(409, "Conecta Clipeamos primero")
+        # Content Rewards se lee siempre; Clipeamos solo si está conectado.
         job = st.queue.enqueue("campaigns_sync", {}, resource="net", max_attempts=3)
         return {"job_id": job}
 

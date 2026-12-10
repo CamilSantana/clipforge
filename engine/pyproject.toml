@@ -1,6 +1,6 @@
 [project]
 name = "clipforge-engine"
-version = "0.6.0"
+version = "0.7.0"
 description = "Motor de ClipForge: clips y autopublicación"
 requires-python = ">=3.12"
 dependencies = [

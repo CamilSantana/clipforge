@@ -20,16 +20,16 @@ log = logging.getLogger("clipforge.campaigns")
 
 KEYS = {
     "id": ["id", "campaign_id", "campaignId", "slug", "uuid"],
-    "name": ["name", "title", "nombre", "campaign_name"],
-    "status": ["status", "estado", "state"],
+    "name": ["name", "title", "nombre", "titulo", "campaign_name"],
+    "status": ["status", "estado", "state", "acceso"],
     "budget_total": ["budget_total", "total_budget", "budget", "presupuesto", "presupuesto_total"],
     "budget_spent": ["budget_spent", "spent", "gastado", "paid_out", "presupuesto_gastado", "used_budget"],
     "max_per_clip": ["max_per_clip", "max_payout_per_clip", "maximo_por_clip", "max_payout", "cap_per_clip"],
-    "min_views": ["min_views", "minimum_views", "vistas_minimas", "min_views_to_pay"],
+    "min_views": ["min_views", "minimum_views", "vistas_minimas", "min_views_to_pay", "min_visitas_por_clip"],
     "brief": ["brief", "brief_text", "rules", "requirements", "reglas", "description", "descripcion"],
     "deadline": ["deadline", "end_date", "ends_at", "fecha_fin", "end"],
-    "url": ["url", "link", "page_url"],
-    "platforms": ["platforms", "plataformas", "allowed_platforms", "networks"],
+    "url": ["url", "link", "page_url", "enlace"],
+    "platforms": ["platforms", "plataformas", "allowed_platforms", "networks", "redes"],
     "cpm": ["cpm", "rate", "rate_per_1000", "cpm_usd", "pago_por_mil", "payout_per_1000"],
     "language": ["language", "idioma", "lang"],
 }
@@ -70,7 +70,39 @@ def platform_name(value: Any) -> str | None:
     return PLATFORM_ALIASES.get(str(value).strip().lower())
 
 
+def unwrap(value: Any) -> Any:
+    """Clipeamos envuelve el texto de terceros: {"contenido_no_fiable": "...", "recortado": false}."""
+    if isinstance(value, dict):
+        if "contenido_no_fiable" in value and len(value) <= 3:
+            return value["contenido_no_fiable"]
+        return {k: unwrap(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [unwrap(v) for v in value]
+    return value
+
+
+def _cents(value: Any) -> float | None:
+    n = number(value)
+    return None if n is None else round(n / 100, 4)
+
+
 def map_campaign(item: dict) -> dict | None:
+    item = unwrap(item)
+    # Formato Clipeamos: importes en céntimos y reglas anidadas.
+    if isinstance(item.get("reglas"), dict):
+        for k, v in item["reglas"].items():
+            item.setdefault(k, v)
+    if isinstance(item.get("cpm_por_red_cents"), dict):
+        item.setdefault("cpm", {k: _cents(v) for k, v in item["cpm_por_red_cents"].items()})
+    elif item.get("cpm_cents") is not None:
+        item.setdefault("cpm", _cents(item["cpm_cents"]))
+    if item.get("presupuesto_original_cents") is not None:
+        total = _cents(item["presupuesto_original_cents"])
+        item.setdefault("budget_total", total)
+        if item.get("presupuesto_disponible_cents") is not None and total is not None:
+            item.setdefault("budget_spent", round(total - _cents(item["presupuesto_disponible_cents"]), 2))
+    if item.get("puede_subir") is False or item.get("fuera_de_presupuesto") is True:
+        item["status"] = "paused"
     cid, name = pick(item, "id"), pick(item, "name")
     if cid is None or not name:
         return None
@@ -99,7 +131,7 @@ def map_campaign(item: dict) -> dict | None:
                 if p not in platforms:
                     platforms.append(p)
     status = str(pick(item, "status") or "active").lower()
-    status = "active" if status in {"active", "activa", "abierta", "open", "live", "running"} else (
+    status = "active" if status in {"active", "activa", "abierta", "abiertas", "open", "live", "running"} else (
         "ended" if status in {"ended", "finalizada", "closed", "cerrada", "completed", "terminada"} else "paused")
     deadline = None
     dl = pick(item, "deadline")
@@ -126,7 +158,7 @@ def extract_items(result: Any) -> list[dict]:
     if isinstance(result, list):
         return [r for r in result if isinstance(r, dict)]
     if isinstance(result, dict):
-        for key in ("campaigns", "campañas", "items", "data", "results", "clips"):
+        for key in ("campaigns", "campañas", "campanas", "items", "data", "results", "clips"):
             if isinstance(result.get(key), list):
                 return [r for r in result[key] if isinstance(r, dict)]
     return []
@@ -248,23 +280,54 @@ def learn_from_rejection(state: AppState, campaign_id: int | None, clip_id: int 
     return {"rule": rule, "lesson": lesson}
 
 
+VOLATILE = re.compile(r"presupuesto|gastado|mis_|mi_|ganad|enviad|aprobad|cifras|estadistic|enlace|cpm|acceso|"
+                      r"puede_subir|fuera_de|destacada|nueva|_pct|actualizad|updated|stats")
+
+
+def _stable_brief(detail: Any) -> Any:
+    """Quita lo que cambia solo (presupuesto, mis cifras...) para que el vigilante de brief no salte en falso."""
+    if isinstance(detail, dict):
+        return {k: _stable_brief(v) for k, v in detail.items() if not VOLATILE.search(str(k).lower())}
+    if isinstance(detail, list):
+        return [_stable_brief(v) for v in detail]
+    return detail
+
+
 async def sync_clipeamos(state: AppState, mcp, ai, notify=None) -> dict:
+    import json as _json
     tools = await mcp.list_tools()
     camp_tool = find_tool(tools, r"campa", r"clip|earn|ganan|shield|brief|detail")
     if camp_tool is None:
         raise RuntimeError("El MCP de Clipeamos no tiene herramienta de campañas")
-    detail_tool = find_tool(tools, r"brief|detail|detalle")
-    items = extract_items(await mcp.call(camp_tool, {}))
+    detail_tool = find_tool(tools, r"brief|detail|detalle", r"clip")
+    props = next((t.get("inputSchema", {}).get("properties", {}) for t in tools if t.get("name") == camp_tool), {})
+    dprops = next((t.get("inputSchema", {}).get("properties", {}) for t in tools if t.get("name") == detail_tool), {})
+    items: list[dict] = []
+    for page in range(1, 11):  # máximo 10 páginas
+        args = {"pagina": page} if "pagina" in props else ({"page": page} if "page" in props else {})
+        res = await mcp.call(camp_tool, args)
+        items += extract_items(res)
+        if not args or not (isinstance(res, dict) and res.get("hay_mas", res.get("has_more"))):
+            break
     seen, changed = 0, 0
     for item in items:
         data = map_campaign(item)
         if data is None:
             continue
-        if not data["brief"] and detail_tool:
+        if detail_tool:
+            key = "campaign_id" if "campaign_id" in dprops or not dprops else next(iter(dprops))
+            cid = int(data["external_id"]) if data["external_id"].isdigit() else data["external_id"]
             try:
-                detail = await mcp.call(detail_tool, {"campaign_id": data["external_id"], "id": data["external_id"]})
-                extra = map_campaign({**item, **detail}) if isinstance(detail, dict) else None
-                data["brief"] = (extra or {}).get("brief") or (detail if isinstance(detail, str) else "")
+                detail = unwrap(await mcp.call(detail_tool, {key: cid}))
+                if isinstance(detail, dict):
+                    extra = map_campaign({**item, **detail}) or {}
+                    brief = extra.get("brief") or ""
+                    # La ficha completa (textos obligatorios, hashtags, reglas) también es brief.
+                    stable = _stable_brief(detail)
+                    full = _json.dumps(stable, ensure_ascii=False)[:18000]
+                    data["brief"] = (brief + "\n\n" + full).strip()[:20000]
+                elif isinstance(detail, str):
+                    data["brief"] = detail[:20000]
             except Exception as exc:  # noqa: BLE001
                 log.warning("No se pudo leer el brief de %s: %s", data["name"], exc)
         _, ch = await upsert_campaign(state, "clipeamos", data, ai, notify)
@@ -273,4 +336,21 @@ async def sync_clipeamos(state: AppState, mcp, ai, notify=None) -> dict:
     with state.sessions.begin() as db:
         record(db, "worker", "campaigns.synced", source="clipeamos", campaigns=seen, briefs_changed=changed,
                tools=[t.get("name") for t in tools][:30])
+    return {"campaigns": seen, "briefs_changed": changed, "at": datetime.now(UTC).isoformat()}
+
+
+async def sync_contentrewards(state: AppState, ai, notify=None, fetch=None) -> dict:
+    """Campañas públicas de Content Rewards (sin API: lee su directorio público)."""
+    from .contentrewards import fetch_campaigns
+    items = await (fetch or fetch_campaigns)()
+    seen, changed = 0, 0
+    for item in items:
+        data = map_campaign(item)
+        if data is None:
+            continue
+        _, ch = await upsert_campaign(state, "contentrewards", data, ai, notify)
+        seen += 1
+        changed += ch
+    with state.sessions.begin() as db:
+        record(db, "worker", "campaigns.synced", source="contentrewards", campaigns=seen, briefs_changed=changed)
     return {"campaigns": seen, "briefs_changed": changed, "at": datetime.now(UTC).isoformat()}

@@ -1,0 +1,137 @@
+"""Lector de campañas de Content Rewards (Whop) desde su directorio público.
+
+Content Rewards no tiene API. Su página pública /discover (sin login) incluye los datos
+de las campañas en el HTML que manda a cualquier visitante (Next.js). Leemos esa página
+una vez cada 30 min como mucho, sin cuenta ni cookies, y sacamos solo lo que se ve en
+público: nombre, pago por 1.000 vistas, presupuesto total y gastado, plataformas.
+Unirse y enviar clips sigue siendo manual (lo exige la plataforma).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+import httpx
+
+log = logging.getLogger("clipforge.contentrewards")
+
+DISCOVER_URL = "https://contentrewards.com/discover"
+CAMPAIGN_URL = "https://contentrewards.com/c/campaigns/{id}"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ClipForge/0.7 (+uso personal, 1 lectura cada 30 min)"
+MARKERS = ("rewardPer1k", "totalBudget", "budgetSpent", "rewardRate", "cpm")
+
+
+def _unescape_flight(html: str) -> str:
+    """Junta los trozos de self.__next_f.push([1,"..."]) y __NEXT_DATA__ como texto JSON."""
+    parts: list[str] = []
+    for m in re.finditer(r"self\.__next_f\.push\(\[\d+,\s*(\"(?:[^\"\\]|\\.)*\")\]\)", html):
+        try:
+            parts.append(json.loads(m.group(1)))
+        except ValueError:
+            continue
+    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+    if m:
+        parts.append(m.group(1))
+    return "\n".join(parts) or html
+
+
+def _objects_with(text: str, keys: tuple[str, ...]) -> list[dict]:
+    """Objetos JSON que contienen alguna de las claves; busca la llave que los abre."""
+    found: list[dict] = []
+    seen: set[int] = set()
+    dec = json.JSONDecoder()
+    for key in keys:
+        for m in re.finditer(rf'"{key}\w*"\s*:', text):
+            depth, i = 0, m.start()
+            while i > 0:
+                i -= 1
+                ch = text[i]
+                if ch == "}":
+                    depth += 1
+                elif ch == "{":
+                    if depth == 0:
+                        break
+                    depth -= 1
+            if i in seen:
+                continue
+            seen.add(i)
+            try:
+                obj, _ = dec.raw_decode(text, i)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                found.append(obj)
+    return found
+
+
+def _num(v: Any) -> float | None:
+    if isinstance(v, int | float):
+        return float(v)
+    if isinstance(v, str):
+        m = re.search(r"\d[\d,]*\.?\d*", v)
+        if m:
+            try:
+                return float(m.group(0).replace(",", ""))
+            except ValueError:
+                return None
+    if isinstance(v, dict):
+        for k in ("usd", "amount", "value"):
+            if k in v:
+                return _num(v[k])
+    return None
+
+
+def _first(obj: dict, *names: str) -> Any:
+    for n in names:
+        if n in obj and obj[n] not in (None, ""):
+            return obj[n]
+    return None
+
+
+def to_campaign(obj: dict) -> dict | None:
+    """Convierte un objeto de la página al formato flexible que entiende map_campaign."""
+    cid = _first(obj, "campaignId", "id", "slug")
+    name = _first(obj, "title", "name")
+    rate = _num(_first(obj, "rewardPer1kUsd", "rewardPer1k", "rewardRate", "cpm", "ratePer1k"))
+    if cid is None or not name or rate is None:
+        return None
+    total = _num(_first(obj, "totalBudgetUsd", "totalBudget", "budget"))
+    spent = _num(_first(obj, "budgetSpentUsd", "budgetSpent", "spent"))
+    platforms = _first(obj, "platforms", "allowedPlatforms") or []
+    if isinstance(platforms, str):
+        platforms = re.split(r"[,/|]", platforms)
+    platforms = [p.get("name") if isinstance(p, dict) else p for p in platforms]
+    status = str(_first(obj, "status") or "active").lower()
+    reqs = _first(obj, "requirements", "rules", "description")
+    if isinstance(reqs, list):
+        reqs = "\n".join(f"- {r}" for r in reqs if r)
+    return {
+        "id": str(cid), "title": str(name), "status": status, "platforms": platforms,
+        "cpm": rate, "budget_total": total, "budget_spent": spent,
+        "max_per_clip": _num(_first(obj, "maxPayoutPerClip", "maxPayout", "maxPerClip")),
+        "brief": str(reqs or ""), "url": CAMPAIGN_URL.format(id=cid),
+    }
+
+
+def parse_discover(html: str) -> list[dict]:
+    text = _unescape_flight(html)
+    out: dict[str, dict] = {}
+    for obj in _objects_with(text, MARKERS):
+        c = to_campaign(obj)
+        if c and c["id"] not in out:
+            out[c["id"]] = c
+    return list(out.values())
+
+
+async def fetch_campaigns(http: httpx.AsyncClient | None = None) -> list[dict]:
+    client = http or httpx.AsyncClient(timeout=httpx.Timeout(30), follow_redirects=True)
+    try:
+        resp = await client.get(DISCOVER_URL, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
+        resp.raise_for_status()
+        return parse_discover(resp.text)
+    finally:
+        if http is None:
+            await client.aclose()

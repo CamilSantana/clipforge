@@ -94,11 +94,24 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
         state.worker.register(kind, handler)
 
     from ..campaigns import trends as _trends
-    from ..campaigns.sync import sync_clipeamos
+    from ..campaigns.sync import sync_clipeamos, sync_contentrewards
     from ..publishers import youtube as _yt
 
     async def campaigns_sync(_: dict) -> dict:
-        return await sync_clipeamos(state, mcp, ai, notifier.send)
+        # Cada fuente por separado: si una falla, la otra sigue.
+        out: dict = {}
+        if mcp.connected():
+            try:
+                out["clipeamos"] = await sync_clipeamos(state, mcp, ai, notifier.send)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Sync Clipeamos falló: %s", exc)
+                out["clipeamos"] = {"error": str(exc)[:300]}
+        try:
+            out["contentrewards"] = await sync_contentrewards(state, ai, notifier.send)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Sync Content Rewards falló: %s", exc)
+            out["contentrewards"] = {"error": str(exc)[:300]}
+        return out
 
     async def trends_scan(_: dict) -> dict:
         import json as _json
@@ -160,7 +173,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
         while True:
             now = _time.time()
             pending_kinds = {j.kind for j in _pending_jobs()}
-            if mcp.connected() and now - last_sync >= 1800 and "campaigns_sync" not in pending_kinds:
+            if now - last_sync >= 1800 and "campaigns_sync" not in pending_kinds:
                 state.queue.enqueue("campaigns_sync", {}, resource="net", max_attempts=3)
                 last_sync = now
             if now - last_auto >= 600 and "autopilot" not in pending_kinds:
@@ -287,7 +300,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
         with st.sessions() as db:
             rows = db.scalars(select(Job).order_by(Job.id.desc()).limit(limit)).all()
             return [{"id": j.id, "kind": j.kind, "resource": j.resource, "status": j.status,
-                     "attempts": j.attempts, "last_error": j.last_error,
+                     "attempts": j.attempts, "last_error": j.last_error, "result": j.result,
                      "created_at": _iso(j.created_at)} for j in rows]
 
 

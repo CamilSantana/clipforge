@@ -222,3 +222,48 @@ def test_trends_learning_and_choice(state):
         explored = trends.choose_style(db, ["global"], random.Random(1), explore=1.0)
         assert set(explored["explored"]) == set(trends.CONTROLLABLE)
     assert trends.iso_duration("PT1M5S") == 65
+
+
+def test_contentrewards_parse_flight_payload():
+    import json as _json
+    from clipforge.campaigns.contentrewards import parse_discover
+    from clipforge.campaigns.sync import map_campaign
+    camp = {"campaignId": "abc123", "title": "Clip the Podcast", "rewardPer1k": "$1.50", "rewardPer1kUsd": 1.5,
+            "totalBudgetUsd": 5000, "budgetSpentUsd": 1250.5, "platforms": ["TikTok", "YouTube", "Instagram"],
+            "status": "active", "requirements": ["Mention @brand", "Min 15 seconds"]}
+    chunk = '1:["$","div",null,{"campaigns":[' + _json.dumps(camp) + ']}]'
+    html = '<script>self.__next_f.push([1,' + _json.dumps(chunk) + '])</script>'
+    items = parse_discover(html)
+    assert len(items) == 1
+    data = map_campaign(items[0])
+    assert data["external_id"] == "abc123"
+    assert data["cpm"]["youtube"] == 1.5 and set(data["platforms"]) == {"tiktok", "youtube", "instagram"}
+    assert data["budget_total"] == 5000 and data["budget_spent"] == 1250.5
+    assert "Mention @brand" in data["brief"]
+    assert data["url"].endswith("/c/campaigns/abc123")
+
+
+def test_contentrewards_ignores_junk():
+    from clipforge.campaigns.contentrewards import parse_discover
+    assert parse_discover("<html><body>nada</body></html>") == []
+
+
+def test_map_campaign_clipeamos_format():
+    from clipforge.campaigns.sync import _stable_brief, extract_items, map_campaign
+    res = {"pagina": 1, "hay_mas": False, "campanas": [{
+        "id": 162, "titulo": {"contenido_no_fiable": "Reental - Podcasts", "recortado": False},
+        "redes": ["youtube", "tiktok", "instagram"], "acceso": "abierta", "puede_subir": True,
+        "fuera_de_presupuesto": False, "cpm_cents": 72, "cpm_por_red_cents": {"instagram": 72, "youtube": 72},
+        "presupuesto_disponible_cents": 76777, "presupuesto_original_cents": 240000,
+        "reglas": {"duracion_minima_segundos": 10, "min_visitas_por_clip": 500},
+        "enlace": "https://app.clipeamos.com/campanas/162"}]}
+    items = extract_items(res)
+    assert len(items) == 1
+    d = map_campaign(items[0])
+    assert d["external_id"] == "162" and d["name"] == "Reental - Podcasts"
+    assert d["cpm"]["youtube"] == 0.72 and d["status"] == "active"
+    assert d["budget_total"] == 2400.0 and d["budget_spent"] == 1632.23
+    assert d["min_views"] == 500 and d["url"].endswith("/162")
+    blocked = map_campaign({**items[0], "puede_subir": False})
+    assert blocked["status"] == "paused"
+    assert _stable_brief({"hashtags": ["#a"], "mis_cifras": {"ganado": 3}, "presupuesto_disponible_cents": 1}) == {"hashtags": ["#a"]}
