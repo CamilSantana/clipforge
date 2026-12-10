@@ -1,0 +1,12 @@
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+.svelte-kit/
+apps/dashboard/build/
+*.db
+*.cfbk
+session.token
+models/
+*.egg-info/
+data/

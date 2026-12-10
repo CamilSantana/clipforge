@@ -1,0 +1,462 @@
+"""API local del motor. Solo escucha en 127.0.0.1."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncIterator
+from datetime import datetime
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from .. import __version__
+from ..audit import record, verify_chain
+from ..backup import create_backup, new_backup_key
+from ..notify import Notifier
+from ..storage.secrets_repo import get_secret, put_secret
+from ..config import Settings
+from ..oauth import PROVIDERS, OAuthError, OAuthManager
+from ..publishing import make_publish_handler, make_verify_handler, resolve_media_path
+from ..security.keys import is_production_grade
+from ..security.session import hash_token, new_token, write_local_token
+from ..state import AppState
+from ..storage.models import Account, AuditEvent, Device, Job, Publication
+from ..clips.pipeline import make_clip_handlers
+from ..storage.models import Clip, SourceVideo
+from .auth import AdminDep, StateDep, ViewerDep
+from .autopilot_routes import register_autopilot_routes, register_storage_routes
+from .campaigns_routes import register_campaign_routes
+from .clips_routes import register_clip_routes
+from ..campaigns.mcp_client import McpConnector, McpError
+from ..clips.llm import LocalAI
+
+log = logging.getLogger("clipforge.api")
+DESKTOP_DEVICE = "Escritorio (Fenrir)"
+
+
+class PublishIn(BaseModel):
+    account_id: int
+    video: str = Field(min_length=1, max_length=260)
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=5000)
+    format: Literal["short", "normal", "reel"] = "short"
+
+
+class ClientIn(BaseModel):
+    client_id: str = Field(min_length=5, max_length=300)
+    client_secret: str = Field(min_length=5, max_length=300)
+
+
+class TelegramIn(BaseModel):
+    bot_token: str = Field(min_length=20, max_length=100)
+    chat_id: str = Field(min_length=1, max_length=20)
+
+
+class DeviceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+def bootstrap_desktop_token(state: AppState) -> str:
+    """Llave de la app de escritorio. Es estable entre arranques (se guarda cifrada
+    en la bóveda) y se copia al archivo session.token, solo legible por el usuario."""
+    with state.sessions.begin() as db:
+        token = get_secret(db, state.vault, "app:desktop", "token")
+        if not token:
+            token = new_token()
+            put_secret(db, state.vault, "app:desktop", "token", token)
+        device = db.scalar(select(Device).where(Device.name == DESKTOP_DEVICE))
+        if device is None:
+            db.add(Device(name=DESKTOP_DEVICE, token_hash=hash_token(token), scope="admin"))
+        else:
+            device.token_hash, device.revoked = hash_token(token), False
+        record(db, "system", "engine.start", version=__version__, dry_run=state.settings.dry_run)
+    write_local_token(state.settings.session_file, token)
+    return token
+
+
+def create_app(settings: Settings | None = None, *, start_worker: bool = True,
+               clip_deps: dict | None = None) -> FastAPI:
+    settings = settings or Settings()
+    state = AppState.build(settings)
+    state.worker.register("publish", make_publish_handler(state))
+    notifier = Notifier(state)
+    clip_deps = dict(clip_deps or {})
+    ai = clip_deps.get("ai") or LocalAI(settings.ollama_url, settings.llm_model, settings.vision_model)
+    clip_deps["ai"] = ai
+    mcp = clip_deps.pop("mcp", None) or McpConnector(state, settings.clipeamos_mcp_url)
+    for kind, handler in make_clip_handlers(state, notifier.send, **clip_deps).items():
+        state.worker.register(kind, handler)
+
+    from ..campaigns import trends as _trends
+    from ..campaigns.sync import sync_clipeamos
+    from ..publishers import youtube as _yt
+
+    async def campaigns_sync(_: dict) -> dict:
+        return await sync_clipeamos(state, mcp, ai, notifier.send)
+
+    async def trends_scan(_: dict) -> dict:
+        import json as _json
+        import httpx as _httpx
+        with state.sessions() as db:
+            raw = get_secret(db, state.vault, "app:trends", "keywords")
+            acc = db.scalar(select(Account).where(Account.platform == "youtube", Account.status == "active"))
+            cid = get_secret(db, state.vault, "app:youtube", "client_id")
+            sec = get_secret(db, state.vault, "app:youtube", "client_secret")
+            refresh = get_secret(db, state.vault, f"account:{acc.id}", "refresh_token") if acc else None
+        conf = _json.loads(raw) if raw else {}
+        if not conf.get("keywords") or not (cid and sec and refresh):
+            return {"skipped": "faltan palabras clave o una cuenta de YouTube conectada"}
+        async with _httpx.AsyncClient(timeout=30) as http:
+            token = await _yt.access_token(http, cid, sec, refresh)
+            total = 0
+            for kw in conf["keywords"][:6]:
+                videos = await _trends.fetch_trending(http, token, kw, conf.get("language", "es"))
+                with state.sessions.begin() as db:
+                    _trends.learn_trends(db, videos, f"tendencia:{kw.lower()[:40]}")
+                total += len(videos)
+        with state.sessions.begin() as db:
+            record(db, "worker", "trends.scanned", videos=total, keywords=len(conf["keywords"][:6]))
+        return {"videos": total}
+
+    from .. import autopilot as _ap
+
+    async def autopilot_tick(_: dict) -> dict:
+        return await _ap.tick(state, notifier.send)
+
+    from .. import learning as _learning
+
+    async def weekly_report(_: dict) -> dict:
+        sent = await notifier.send(_learning.weekly_report_text(state))
+        return {"sent": sent}
+
+    state.worker.register("metrics", _learning.make_metrics_handler(state))
+    state.worker.register("report", weekly_report)
+    state.worker.register("verify_upload", make_verify_handler(state))
+    state.worker.register("autopilot", autopilot_tick)
+    state.worker.register("campaigns_sync", campaigns_sync)
+    state.worker.register("trends_scan", trends_scan)
+
+    async def backup_job(_: dict) -> dict:
+        with state.sessions() as db:
+            key = get_secret(db, state.vault, "app:backup", "key")
+        if not key:
+            return {"skipped": "sin clave de respaldo"}
+        path = create_backup(settings.db_path, settings.data_dir / "backups", key)
+        return {"file": path.name}
+
+    state.worker.register("backup", backup_job)
+
+    async def scheduler() -> None:
+        # Respaldo diario: si el último tiene más de 24 h, encola otro.
+        # Campañas cada 30 min (si Clipeamos está conectado); tendencias cada 12 h.
+        import time as _time
+        last_sync = last_trends = last_auto = 0.0
+        while True:
+            now = _time.time()
+            pending_kinds = {j.kind for j in _pending_jobs()}
+            if mcp.connected() and now - last_sync >= 1800 and "campaigns_sync" not in pending_kinds:
+                state.queue.enqueue("campaigns_sync", {}, resource="net", max_attempts=3)
+                last_sync = now
+            if now - last_auto >= 600 and "autopilot" not in pending_kinds:
+                state.queue.enqueue("autopilot", {}, resource="cpu", max_attempts=1, priority=50)
+                last_auto = now
+            from datetime import datetime as _dt
+            from zoneinfo import ZoneInfo as _Z
+            local = _dt.now(_Z("America/Santo_Domingo"))
+            if local.weekday() == 0 and local.hour == 9:
+                with state.sessions.begin() as db:
+                    last_rep = get_secret(db, state.vault, "app:report", "last")
+                    if last_rep != local.date().isoformat():
+                        put_secret(db, state.vault, "app:report", "last", local.date().isoformat())
+                        state.queue.enqueue("report", {}, resource="net", max_attempts=2)
+            if now - last_trends >= 43200 and "trends_scan" not in pending_kinds:
+                state.queue.enqueue("trends_scan", {}, resource="net", max_attempts=2, priority=150)
+                last_trends = now
+            backups = sorted((settings.data_dir / "backups").glob("clipforge-*.cfbk"))
+            import time as _t
+            with state.sessions() as db:
+                has_key = bool(get_secret(db, state.vault, "app:backup", "key"))
+            if has_key and "backup" not in pending_kinds and (
+                    not backups or _t.time() - backups[-1].stat().st_mtime > 86400):
+                pending = state.queue.stats().get("queued", 0)
+                if pending < 50:
+                    state.queue.enqueue("backup", resource="cpu", priority=200)
+            await asyncio.sleep(600)
+
+    def _pending_jobs() -> list[Job]:
+        with state.sessions() as db:
+            return list(db.scalars(select(Job).where(Job.status.in_(["queued", "running"]))))
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        bootstrap_desktop_token(state)
+        task = asyncio.create_task(state.worker.run_forever()) if start_worker else None
+        sched = asyncio.create_task(scheduler()) if start_worker else None
+        yield
+        state.worker.stop()
+        if sched:
+            sched.cancel()
+        if task:
+            await task
+
+    app = FastAPI(title="ClipForge", version=__version__, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.cf = state
+    oauth = OAuthManager(state)
+    app.state.oauth = oauth
+    app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins,
+                       allow_methods=["GET", "POST", "DELETE"],
+                       allow_headers=["Authorization", "Content-Type"])
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):  # noqa: ANN001
+        host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]")
+        if host not in settings.allowed_hosts:
+            return JSONResponse({"detail": "Host no permitido"}, status.HTTP_421_MISDIRECTED_REQUEST)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    @app.get("/api/health")
+    def health() -> dict:
+        return {"ok": True}
+
+    @app.get("/api/overview")
+    def overview(st: StateDep, device: ViewerDep) -> dict:
+        from sqlalchemy import func as _f
+        with st.sessions() as db:
+            accounts = db.scalars(select(Account)).all()
+            pubs = {k: v for k, v in db.execute(
+                select(Publication.status, _f.count()).group_by(Publication.status)).all()}
+            clips = {k: v for k, v in db.execute(
+                select(Clip.status, _f.count()).group_by(Clip.status)).all()}
+            sources = {k: v for k, v in db.execute(
+                select(SourceVideo.status, _f.count()).group_by(SourceVideo.status)).all()}
+            setup = {
+                "youtube_app": oauth.configured("youtube"),
+                "instagram_app": oauth.configured("instagram"),
+                "telegram": bool(get_secret(db, st.vault, "app:telegram", "chat_id")),
+                "backup_key": bool(get_secret(db, st.vault, "app:backup", "key")),
+            }
+        return {
+            "version": __version__,
+            "dry_run": st.settings.dry_run,
+            "paused": st.worker.paused,
+            "free_disk_gb": round(st.worker.free_disk_gb(), 1),
+            "jobs": st.queue.stats(),
+            "accounts": len(accounts),
+            "key_protection": "dpapi" if is_production_grade() else "dev-file",
+            "you": {"device": device.name, "scope": device.scope},
+            "publications": pubs,
+            "clips": clips,
+            "sources": sources,
+            "setup": setup if device.scope == "admin" else None,
+        }
+
+    @app.get("/api/accounts")
+    def list_accounts(st: StateDep, _: ViewerDep) -> list[dict]:
+        with st.sessions() as db:
+            return [
+                {"id": a.id, "platform": a.platform, "handle": a.handle, "language": a.language,
+                 "status": a.status, "daily_cap": a.daily_cap}
+                for a in db.scalars(select(Account).order_by(Account.id))
+            ]
+
+    @app.get("/api/publications")
+    def list_publications(st: StateDep, _: ViewerDep, limit: int = 40) -> list[dict]:
+        limit = max(1, min(limit, 200))
+        with st.sessions() as db:
+            rows = db.execute(select(Publication, Account).join(Account, Publication.account_id == Account.id)
+                              .order_by(Publication.id.desc()).limit(limit)).all()
+            return [{"id": p.id, "title": p.title, "format": p.format, "status": p.status,
+                     "url": p.url, "dry_run": p.dry_run, "platform": a.platform, "account": a.handle,
+                     "created_at": _iso(p.created_at)} for p, a in rows]
+
+    @app.get("/api/jobs")
+    def list_jobs(st: StateDep, _: ViewerDep, limit: int = 50) -> list[dict]:
+        limit = max(1, min(limit, 200))
+        with st.sessions() as db:
+            rows = db.scalars(select(Job).order_by(Job.id.desc()).limit(limit)).all()
+            return [{"id": j.id, "kind": j.kind, "resource": j.resource, "status": j.status,
+                     "attempts": j.attempts, "last_error": j.last_error,
+                     "created_at": _iso(j.created_at)} for j in rows]
+
+
+    @app.post("/api/publications", status_code=201)
+    def create_publication(body: PublishIn, st: StateDep, device: AdminDep) -> dict:
+        try:
+            path = resolve_media_path(st, body.video)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not path.is_file():
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No existe ese video en la carpeta media")
+        with st.sessions.begin() as db:
+            account = db.get(Account, body.account_id)
+            if account is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Cuenta inexistente")
+            if body.format == "reel" and account.platform != "instagram":
+                raise HTTPException(422, "Reel solo es para Instagram")
+            if body.format in {"short", "normal"} and account.platform != "youtube":
+                raise HTTPException(422, "Short o normal es para YouTube")
+            pub = Publication(account_id=account.id, title=body.title, description=body.description,
+                              video_path=str(path), format=body.format, dry_run=st.settings.dry_run)
+            db.add(pub)
+            db.flush()
+            record(db, device.name, "publish.requested", publication_id=pub.id,
+                   account=account.handle, format=body.format, dry_run=pub.dry_run)
+            pub_id = pub.id
+        job_id = st.queue.enqueue("publish", {"publication_id": pub_id}, resource="net")
+        return {"publication_id": pub_id, "job_id": job_id, "dry_run": st.settings.dry_run}
+
+    @app.post("/api/control/{action}")
+    def control(action: Literal["pause", "resume"], st: StateDep, device: AdminDep) -> dict:
+        st.worker.paused = action == "pause"
+        with st.sessions.begin() as db:
+            record(db, device.name, f"engine.{action}")
+        return {"paused": st.worker.paused}
+
+
+    @app.post("/api/devices", status_code=201)
+    def add_viewer_device(body: DeviceIn, st: StateDep, device: AdminDep) -> dict:
+        """Crea un acceso de solo lectura (para el móvil). El token se muestra una sola vez."""
+        token = new_token()
+        with st.sessions.begin() as db:
+            new = Device(name=body.name, token_hash=hash_token(token), scope="viewer")
+            db.add(new)
+            db.flush()
+            record(db, device.name, "device.added", device_id=new.id, name=body.name)
+            return {"id": new.id, "name": new.name, "scope": "viewer", "token": token}
+
+    @app.get("/api/devices")
+    def list_devices(st: StateDep, _: AdminDep) -> list[dict]:
+        with st.sessions() as db:
+            return [{"id": d.id, "name": d.name, "scope": d.scope, "revoked": d.revoked,
+                     "last_seen_at": _iso(d.last_seen_at)}
+                    for d in db.scalars(select(Device).order_by(Device.id))]
+
+    @app.delete("/api/devices/{device_id}")
+    def revoke_device(device_id: int, st: StateDep, device: AdminDep) -> dict:
+        with st.sessions.begin() as db:
+            target = db.get(Device, device_id)
+            if target is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Dispositivo inexistente")
+            if target.scope == "admin":
+                raise HTTPException(status.HTTP_409_CONFLICT, "El escritorio no se puede revocar")
+            target.revoked = True
+            record(db, device.name, "device.revoked", device_id=device_id)
+        return {"revoked": True}
+
+    @app.get("/api/audit")
+    def audit(st: StateDep, _: AdminDep, limit: int = 100) -> dict:
+        limit = max(1, min(limit, 500))
+        with st.sessions() as db:
+            ok, broken = verify_chain(db)
+            rows = db.scalars(select(AuditEvent).order_by(AuditEvent.id.desc()).limit(limit)).all()
+            return {"intact": ok, "first_broken_id": broken,
+                    "events": [{"id": e.id, "at": _iso(e.at), "actor": e.actor, "action": e.action,
+                                "detail": e.detail} for e in rows]}
+
+    @app.post("/api/backup/setup")
+    def backup_setup(st: StateDep, device: AdminDep) -> dict:
+        """Crea la clave de respaldo y la muestra UNA vez, para guardarla en Bóveda."""
+        with st.sessions.begin() as db:
+            if get_secret(db, st.vault, "app:backup", "key"):
+                raise HTTPException(status.HTTP_409_CONFLICT, "La clave de respaldo ya existe")
+            key = new_backup_key()
+            put_secret(db, st.vault, "app:backup", "key", key)
+            record(db, device.name, "backup.key_created")
+        st.queue.enqueue("backup", resource="cpu", priority=200)
+        return {"backup_key": key}
+
+    @app.post("/api/notify/telegram")
+    async def telegram_setup(body: TelegramIn, device: AdminDep) -> dict:
+        try:
+            notifier.configure(body.bot_token.strip(), body.chat_id.strip())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        ok = await notifier.send("ClipForge conectado. Aquí te llegarán los avisos.")
+        with state.sessions.begin() as db:
+            record(db, device.name, "notify.telegram_set", test_sent=ok)
+        return {"test_sent": ok}
+
+    @app.get("/api/providers")
+    def providers(_: AdminDep) -> dict:
+        return {name: {"configured": oauth.configured(name)} for name in PROVIDERS}
+
+    @app.post("/api/providers/{provider}/client")
+    def set_client(provider: str, body: ClientIn, _: AdminDep) -> dict:
+        try:
+            oauth.set_client(provider, body.client_id.strip(), body.client_secret.strip())
+        except OAuthError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        return {"configured": True}
+
+    @app.post("/api/oauth/{provider}/start")
+    def oauth_start(provider: str, _: AdminDep) -> dict:
+        redirect = f"http://127.0.0.1:{settings.port}/oauth/callback/{provider}"
+        try:
+            return {"url": oauth.start(provider, redirect)}
+        except OAuthError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+    @app.get("/oauth/callback/{provider}", response_class=HTMLResponse)
+    async def oauth_callback(provider: str, state: str = "", code: str = "", error: str = "") -> HTMLResponse:
+        # Sin token de dispositivo: lo protege el parámetro state de un solo uso.
+        if error or not code or not state:
+            return _page("No se conectó la cuenta", "Se canceló el inicio de sesión.", 400)
+        if provider == "clipeamos":
+            try:
+                await mcp.finish(state, code)
+            except McpError as exc:
+                return _page("No se conectó Clipeamos", str(exc), 400)
+            app.state.cf.queue.enqueue("campaigns_sync", {}, resource="net", max_attempts=3)
+            return _page("Clipeamos conectado", "Listo. Ya puedes cerrar esta pestaña.")
+        try:
+            ids = await oauth.finish(provider, state, code)
+        except OAuthError as exc:
+            return _page("No se conectó la cuenta", str(exc), 400)
+        return _page("Cuenta conectada", f"Listo: {len(ids)} cuenta(s) conectada(s). Ya puedes cerrar esta pestaña.")
+
+    register_clip_routes(app, state)
+    register_campaign_routes(app, state, ai, mcp, notifier.send)
+    register_autopilot_routes(app, state)
+    register_storage_routes(app, state)
+
+    dash = settings.dashboard_dir
+    if dash and (dash / "index.html").is_file():
+        root = dash.resolve()
+
+        @app.get("/{path:path}", include_in_schema=False)
+        def dashboard(path: str) -> FileResponse:
+            # Archivos del dashboard; cualquier otra ruta devuelve la SPA.
+            if path.startswith(("api/", "oauth/", "media/")):
+                raise HTTPException(status.HTTP_404_NOT_FOUND)
+            target = (root / path).resolve()
+            if path and target.is_relative_to(root) and target.is_file():
+                return FileResponse(target)
+            return FileResponse(root / "index.html")
+
+    return app
+
+
+def _page(title: str, message: str, code: int = 200) -> HTMLResponse:
+    from html import escape
+    body = (f"<!doctype html><html lang='es'><meta charset='utf-8'><title>{escape(title)}</title>"
+            "<body style='font-family:system-ui;background:#0B0B12;color:#eee;display:grid;place-items:center;height:100vh'>"
+            f"<div><h1>{escape(title)}</h1><p>{escape(message)}</p></div></body></html>")
+    resp = HTMLResponse(body, status_code=code)
+    resp.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+    return resp
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt else None
