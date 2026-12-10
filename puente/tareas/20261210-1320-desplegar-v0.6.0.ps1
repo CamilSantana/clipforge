@@ -1,4 +1,4 @@
-# Despliega ClipForge v0.6.0 (el código ya lo copió Puente). El modo ensayo no se toca.
+﻿# Despliega ClipForge v0.6.0 (el código ya lo copió Puente). El modo ensayo no se toca.
 $ErrorActionPreference = 'Continue'
 $root = 'C:\Users\fenri\proyectos\clipforge'
 $data = Join-Path $env:LOCALAPPDATA 'ClipForge'

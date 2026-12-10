@@ -1,4 +1,4 @@
-<#
+﻿<#
 Puente: trae a Fenrir lo que Claude sube al repo privado y ejecuta sus tareas.
 
 - Solo conexiones de salida a api.github.com: no abre puertos ni escucha nada.

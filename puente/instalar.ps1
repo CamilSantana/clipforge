@@ -1,4 +1,4 @@
-<#
+﻿<#
 Instala Puente (una sola vez). Ejecutar en PowerShell normal (no como admin):
   powershell -ExecutionPolicy Bypass -File C:\Users\fenri\proyectos\clipforge\puente\instalar.ps1
 Te pide el token de GitHub de solo lectura; no se muestra ni se guarda en texto plano.
