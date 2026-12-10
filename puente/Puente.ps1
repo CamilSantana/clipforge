@@ -60,6 +60,7 @@ try {
         Log "Ejecutando tarea $($t.Name)"
         $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $t.FullName) `
             -WorkingDirectory $Cfg.proyecto -RedirectStandardOutput $out -RedirectStandardError "$out.err" -NoNewWindow -PassThru
+        $null = $p.Handle  # sin esto ExitCode sale vacío
         if (-not $p.WaitForExit(3600 * 1000)) { $p.Kill(); Log "Tarea $($t.Name): tiempo agotado (60 min)" }
         else { Log "Tarea $($t.Name): terminó con código $($p.ExitCode)" }
         $hechas.Add($t.Name)
