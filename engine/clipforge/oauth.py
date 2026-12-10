@@ -1,8 +1,9 @@
 """Conexión de cuentas con OAuth 2.0 (código de autorización + PKCE).
 
 - YouTube: cliente OAuth de "app de escritorio" de Google; redirección a 127.0.0.1.
-- Instagram: "Instagram API con inicio de sesión de Facebook" (cuenta profesional
-  vinculada a una Página). Es la variante que permite la Audio API y Trial Reels.
+- Instagram: "API de Instagram con inicio de sesión unificado" (apps nuevas de Meta).
+  Diálogo de Facebook con config_id; se eligen cuentas de Instagram (sin Página) y
+  Meta entrega un token de usuario del sistema que no caduca.
 
 Nunca pedimos contraseñas: el usuario inicia sesión en la web oficial y nosotros
 solo recibimos tokens, que se guardan cifrados con la bóveda.
@@ -57,14 +58,8 @@ PROVIDERS: dict[str, Provider] = {
         platform="instagram",
         auth_url=f"https://www.facebook.com/{GRAPH_VERSION}/dialog/oauth",
         token_url=f"https://graph.facebook.com/{GRAPH_VERSION}/oauth/access_token",
-        scopes=(
-            "instagram_basic",
-            "instagram_content_publish",
-            "instagram_manage_insights",
-            "pages_show_list",
-            "pages_read_engagement",
-            "business_management",
-        ),
+        scopes=("instagram_basic", "instagram_content_publish"),  # los manda la configuración
+        extra_auth={"override_default_response_type": "true"},
     ),
 }
 
@@ -89,10 +84,14 @@ class OAuthManager:
 
     # --- credenciales de la app (client id / secret) -------------------------
     def set_client(self, provider: str, client_id: str, client_secret: str, config_id: str = "") -> None:
+        """Guarda las credenciales. Sin secreto nuevo se conserva el guardado (solo si existe)."""
         self._provider(provider)
         with self.state.sessions.begin() as db:
+            if not client_secret and not get_secret(db, self.state.vault, f"app:{provider}", "client_secret"):
+                raise OAuthError("Falta la clave secreta de la app")
             put_secret(db, self.state.vault, f"app:{provider}", "client_id", client_id)
-            put_secret(db, self.state.vault, f"app:{provider}", "client_secret", client_secret)
+            if client_secret:
+                put_secret(db, self.state.vault, f"app:{provider}", "client_secret", client_secret)
             if config_id:
                 put_secret(db, self.state.vault, f"app:{provider}", "config_id", config_id)
             record(db, "admin", "oauth.client_set", provider=provider, config=bool(config_id))
@@ -138,16 +137,18 @@ class OAuthManager:
             "response_type": "code",
             "scope": (" " if provider == "youtube" else ",").join(prov.scopes),
             "state": state,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
             **prov.extra_auth,
         }
-        if provider == "instagram":
+        if provider == "youtube":
+            params["code_challenge"] = challenge
+            params["code_challenge_method"] = "S256"
+        else:
             config_id = self._config_id(provider)
-            if config_id:
-                # Inicio de sesión para empresas: los permisos van en la configuración.
-                params.pop("scope")
-                params["config_id"] = config_id
+            if not config_id:
+                raise OAuthError("Falta el identificador de configuración de Meta")
+            # Inicio de sesión unificado: los permisos y activos van en la configuración.
+            params.pop("scope")
+            params["config_id"] = config_id
         return f"{prov.auth_url}?{urlencode(params)}"
 
     def _gc(self) -> None:
@@ -168,10 +169,14 @@ class OAuthManager:
             "client_secret": client_secret,
             "code": code,
             "redirect_uri": pending.redirect_uri,
-            "code_verifier": pending.verifier,
             "grant_type": "authorization_code",
         }
-        resp = await self.http.post(prov.token_url, data=data)
+        if provider == "youtube":
+            data["code_verifier"] = pending.verifier
+        if provider == "youtube":
+            resp = await self.http.post(prov.token_url, data=data)
+        else:  # Meta documenta el intercambio del código con GET
+            resp = await self.http.get(prov.token_url, params={k: v for k, v in data.items() if k != "grant_type"})
         if resp.status_code != 200:
             raise OAuthError("La plataforma rechazó el código de acceso")
         tokens = resp.json()
@@ -199,26 +204,26 @@ class OAuthManager:
 
     async def _link_instagram(self, tokens: dict, client_id: str, client_secret: str) -> list[int]:
         graph = f"https://graph.facebook.com/{GRAPH_VERSION}"
-        # Token de corta duración -> token de larga duración (unos 60 días).
-        resp = await self.http.get(f"{graph}/oauth/access_token", params={
-            "grant_type": "fb_exchange_token", "client_id": client_id,
-            "client_secret": client_secret, "fb_exchange_token": tokens["access_token"]})
-        resp.raise_for_status()
-        user_token = resp.json()["access_token"]
-        resp = await self.http.get(f"{graph}/me/accounts", params={
-            "fields": "id,name,access_token,instagram_business_account{id,username}",
-            "access_token": user_token})
-        resp.raise_for_status()
-        ids = []
-        for page in resp.json().get("data", []):
-            ig = page.get("instagram_business_account")
-            if not ig:
-                continue
-            ids.append(self._save_account("instagram", ig["id"], "@" + ig.get("username", ig["id"]),
-                                          {"page_token": page["access_token"], "user_token": user_token,
-                                           "page_id": page["id"]}))
+        token = tokens.get("access_token")
+        if not token:
+            raise OAuthError("Meta no entregó el token de acceso")
+        resp = await self.http.get(f"{graph}/me/assigned_instagram_accounts",
+                                   params={"fields": "id,username", "access_token": token})
+        accounts = resp.json().get("data", []) if resp.status_code == 200 else []
+        if not accounts:
+            # Respaldo: cuentas concedidas según debug_token (granular_scopes.target_ids).
+            resp = await self.http.get(f"{graph}/debug_token", params={
+                "input_token": token, "access_token": f"{client_id}|{client_secret}"})
+            scopes = resp.json().get("data", {}).get("granular_scopes", []) if resp.status_code == 200 else []
+            for ig_id in {t for sc in scopes if sc.get("scope", "").startswith("instagram")
+                          for t in sc.get("target_ids", [])}:
+                r = await self.http.get(f"{graph}/{ig_id}", params={"fields": "id,username", "access_token": token})
+                if r.status_code == 200:
+                    accounts.append(r.json())
+        ids = [self._save_account("instagram", str(a["id"]), "@" + str(a.get("username") or a["id"]),
+                                  {"access_token": token}) for a in accounts if a.get("id")]
         if not ids:
-            raise OAuthError("No hay cuenta profesional de Instagram vinculada a una Página de Facebook")
+            raise OAuthError("No elegiste ninguna cuenta de Instagram (o no es profesional)")
         return ids
 
     def _save_account(self, platform: str, external_id: str, handle: str, secrets_: dict[str, str]) -> int:

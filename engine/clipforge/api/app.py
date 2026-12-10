@@ -50,7 +50,7 @@ class PublishIn(BaseModel):
 
 class ClientIn(BaseModel):
     client_id: str = Field(min_length=5, max_length=300)
-    client_secret: str = Field(min_length=5, max_length=300)
+    client_secret: str = Field(default="", max_length=300)  # vacío = conservar la guardada
     config_id: str = Field(default="", max_length=40, pattern=r"^[0-9]*$")
 
 

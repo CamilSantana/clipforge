@@ -47,7 +47,8 @@ def test_publish_handler_instagram_uses_r2_and_cleans_up(state, tmp_path):
         acc = Account(platform="instagram", external_id="IG1", handle="@fenrir")
         db.add(acc)
         db.flush()
-        put_secret(db, state.vault, f"account:{acc.id}", "page_token", "TOK")
+        put_secret(db, state.vault, f"account:{acc.id}", "access_token", "TOK")
+        put_secret(db, state.vault, f"account:{acc.id}", "token_obtained", str(int(__import__("time").time())))
         put_secret(db, state.vault, "app:r2", "config", json.dumps({
             "account_id": "a" * 32, "access_key": "k" * 20, "secret_key": "s" * 40, "bucket": "clipforge-tmp"}))
         pub = Publication(account_id=acc.id, title="Hola", description="#kesto", video_path=str(video),

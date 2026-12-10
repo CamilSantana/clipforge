@@ -63,14 +63,41 @@ def test_provider_endpoints_need_admin(client):
     assert client.post("/api/oauth/youtube/start").json()["url"].startswith("https://accounts.google.com/")
 
 
-def test_instagram_uses_config_id_and_https_bounce(state):
-    oauth = OAuthManager(state, httpx.AsyncClient(transport=httpx.MockTransport(fake_google)))
-    oauth.set_client("instagram", "123456789", "metasecret", "2205280860076888")
-    url = oauth.start("instagram", "https://localhost:8766/oauth/callback/instagram")
-    q = parse_qs(urlparse(url).query)
-    assert q["config_id"] == ["2205280860076888"]
-    assert "scope" not in q
-    assert q["redirect_uri"] == ["https://localhost:8766/oauth/callback/instagram"]
+def fake_meta(request: httpx.Request) -> httpx.Response:
+    p = request.url.path
+    if p.endswith("/oauth/access_token"):
+        assert request.method == "GET" and request.url.params["code"] == "abc"
+        assert "code_verifier" not in request.url.params
+        return httpx.Response(200, json={"access_token": "suat-secret", "token_type": "bearer"})
+    if p.endswith("/me/assigned_instagram_accounts"):
+        return httpx.Response(200, json={"data": [{"id": "1784", "username": "clipsmx"},
+                                                  {"id": "1785", "username": "clipsus"}]})
+    return httpx.Response(404)
+
+
+def test_instagram_unified_login(state):
+    oauth = OAuthManager(state, httpx.AsyncClient(transport=httpx.MockTransport(fake_meta)))
+    oauth.set_client("instagram", "123456789", "metasecret", "994757396694008")
+    redirect = "https://localhost:8766/oauth/callback/instagram"
+    q = parse_qs(urlparse(oauth.start("instagram", redirect)).query)
+    assert q["config_id"] == ["994757396694008"] and q["override_default_response_type"] == ["true"]
+    assert "scope" not in q and "code_challenge" not in q and q["redirect_uri"] == [redirect]
+    ids = asyncio.run(oauth.finish("instagram", q["state"][0], "abc"))
+    assert len(ids) == 2
+    with state.sessions() as db:
+        acc = db.get(Account, ids[0])
+        assert acc.handle == "@clipsmx" and acc.external_id == "1784"
+        assert get_secret(db, state.vault, f"account:{acc.id}", "access_token") == "suat-secret"
+
+
+def test_set_client_keeps_secret_when_blank(state):
+    oauth = OAuthManager(state)
+    with pytest.raises(OAuthError):
+        oauth.set_client("instagram", "123456789", "", "1")
+    oauth.set_client("instagram", "123456789", "metasecret", "1")
+    oauth.set_client("instagram", "123456789", "", "994757396694008")
+    assert oauth._client("instagram") == ("123456789", "metasecret")
+    assert oauth._config_id("instagram") == "994757396694008"
 
 
 def test_https_bounce_forwards_only_instagram(tmp_path):

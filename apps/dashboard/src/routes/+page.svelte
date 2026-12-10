@@ -359,7 +359,7 @@
 
   let clientForm = $state({ provider: 'youtube', client_id: '', client_secret: '', config_id: '' });
   // Identificadores públicos de la app de Meta "ClipForge Publisher" (no son secretos).
-  const META_IDS = { client_id: '3808068232676949', config_id: '2205280860076888' };
+  const META_IDS = { client_id: '3808068232676949', config_id: '994757396694008' };
   function onProviderChange() {
     if (clientForm.provider === 'instagram') {
       if (!clientForm.client_id) clientForm.client_id = META_IDS.client_id;
@@ -1129,9 +1129,9 @@
                 <option value="instagram">Meta (Instagram) {overview?.setup?.instagram_app ? '✓' : ''}</option>
               </select>
               <input placeholder={clientForm.provider === 'instagram' ? 'Identificador de la app' : 'Client ID'} autocomplete="off" bind:value={clientForm.client_id} class={input} />
-              <input placeholder={clientForm.provider === 'instagram' ? 'Clave secreta de la app' : 'Client secret'} type="password" autocomplete="off" bind:value={clientForm.client_secret} class={input} />
+              <input placeholder={clientForm.provider === 'instagram' ? 'Clave secreta de la app (vacía = conservar la guardada)' : 'Client secret'} type="password" autocomplete="off" bind:value={clientForm.client_secret} class={input} />
               {#if clientForm.provider === 'instagram'}
-                <input placeholder="Identificador de configuración (inicio de sesión para empresas)" autocomplete="off" inputmode="numeric" bind:value={clientForm.config_id} class="{input} md:col-span-2" />
+                <input placeholder="Identificador de configuración (inicio de sesión unificado)" autocomplete="off" inputmode="numeric" bind:value={clientForm.config_id} class="{input} md:col-span-2" />
               {/if}
               <button class={btn}>Guardar</button>
             </form>

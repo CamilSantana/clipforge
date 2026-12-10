@@ -85,7 +85,8 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
         if cfg is None:
             raise PermanentError("Instagram necesita el hosting temporal en Cloudflare R2 (Ajustes)")
         with state.sessions() as db:
-            token = get_secret(db, state.vault, f"account:{account.id}", "page_token")
+            token = (get_secret(db, state.vault, f"account:{account.id}", "access_token")
+                     or get_secret(db, state.vault, f"account:{account.id}", "page_token"))
         if not token:
             raise PermanentError("La cuenta de Instagram no está conectada")
         r2 = R2(cfg, client)
