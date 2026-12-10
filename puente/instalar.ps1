@@ -28,7 +28,8 @@ if (-not (Test-Path $estado)) {
     [pscustomobject]@{ sha = ''; hechas = @() } | ConvertTo-Json | Set-Content $estado -Encoding UTF8
 }
 
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$home_\Puente.ps1`""
+# conhost --headless: sin ventana (Windows Terminal ignora -WindowStyle Hidden y parpadea).
+$action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$home_\Puente.ps1`""
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2)
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2) -StartWhenAvailable
