@@ -104,3 +104,19 @@ def test_autopilot_api(client, state):
     assert client.get("/api/autopilot").json()["preview"] == []
     assert client.post("/api/accounts/1/settings", json={"daily_cap": 5, "min_gap_minutes": 10}).status_code == 422
     assert client.post("/api/accounts/1/settings", json={"daily_cap": 5}).status_code == 200
+
+
+def test_accounts_never_publish_at_the_same_time(state):
+    seed(state, accounts=8, clips=12, scores=(90, 80, 70, 60))
+    now = datetime(2026, 12, 10, 15, 0, tzinfo=UTC)
+    d = autopilot.plan(state, now)
+    assert len(d) == 8
+    slots = sorted(x["slot"] for x in d)
+    gaps = [(b - a) for a, b in zip(slots, slots[1:])]
+    assert all(g >= autopilot.PLATFORM_GAP for g in gaps)
+    # Y respetan lo que ya estaba programado en otras cuentas.
+    with state.sessions.begin() as db:
+        for x in d:
+            db.add(Publication(account_id=x["account_id"], title="t", video_path="x", clip_id=x["clip_id"],
+                               scheduled_at=x["slot"], auto=True))
+    assert autopilot.spread_slot(slots[0], slots, "es") not in slots

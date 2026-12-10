@@ -39,6 +39,11 @@ AUDIENCE_TZ = {"es": "America/Santo_Domingo", "en": "America/New_York"}
 # Ventanas de hora local de la audiencia (inicio, fin) en las que más se ve contenido corto.
 GOLDEN = [(12, 14), (18, 22)]
 DOUBLE_BET_SCORE = 85
+# Escalonado entre cuentas: nunca dos publicaciones de la misma plataforma a menos de
+# PLATFORM_GAP minutos (evita ráfagas contra la API y que parezca una red de bots), más un
+# desfase fijo por cuenta de 0 a JITTER_MAX minutos para que cada cuenta tenga "su" hora.
+PLATFORM_GAP = timedelta(minutes=6)
+JITTER_MAX = 11
 
 
 def publisher_ready(state: AppState, platform: str) -> bool:
@@ -122,6 +127,17 @@ def next_golden_slot(after: datetime, language: str) -> datetime:
     return after
 
 
+def spread_slot(slot: datetime, busy: list[datetime], language: str) -> datetime:
+    """Mueve el slot hasta que quede a ≥ PLATFORM_GAP de las demás publicaciones de la plataforma."""
+    for _ in range(500):
+        clash = [t for t in busy if abs((t - slot).total_seconds()) < PLATFORM_GAP.total_seconds()]
+        if not clash:
+            return slot
+        bumped = max(clash) + PLATFORM_GAP
+        slot = next_golden_slot(bumped, language)  # si se sale de la ventana, salta a la siguiente
+    return slot
+
+
 def day_bounds(now: datetime, language: str) -> tuple[datetime, datetime]:
     tz = ZoneInfo(AUDIENCE_TZ.get(language, AUDIENCE_TZ["es"]))
     local = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -164,6 +180,12 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
                                        .order_by(Clip.score.desc()))
                  if c.status == "ready" or c.score >= DOUBLE_BET_SCORE]
         sources = {s.id: s for s in db.scalars(select(SourceVideo))}
+        busy: dict[str, list[datetime]] = {}
+        for p, plat in db.execute(select(Publication, Account.platform)
+                                  .join(Account, Publication.account_id == Account.id)
+                                  .where(Publication.status == "pending", Publication.scheduled_at.is_not(None),
+                                         Publication.scheduled_at >= now - PLATFORM_GAP)).all():
+            busy.setdefault(plat, []).append(_aware(p.scheduled_at))
         taken: dict[int, list[int]] = {}
         for p in db.scalars(select(Publication).where(Publication.clip_id.is_not(None),
                                                       Publication.status != "failed")):
@@ -184,6 +206,8 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
                              .where(Publication.account_id == acc.id, Publication.status != "failed"))
             earliest = max(now, (_aware(last) + timedelta(minutes=acc.min_gap_minutes)) if last else now)
             slot = next_golden_slot(earliest, lang)
+            slot += timedelta(minutes=(acc.id * 7) % (JITTER_MAX + 1))  # "su" minuto dentro de la ventana
+            slot = spread_slot(slot, busy.get(acc.platform, []), lang)
             if slot >= end + timedelta(hours=6):
                 continue  # la siguiente ventana es mañana: se decide en otra vuelta
             fmt = "short" if acc.platform == "youtube" else "reel"
@@ -220,6 +244,7 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
                                 "description": description, "format": fmt, "slot": slot, "value": round(value, 4),
                                 "double_bet": bool(owners)}
             if best:
+                busy.setdefault(acc.platform, []).append(best["slot"])
                 taken.setdefault(best["clip_id"], []).append(acc.id)
                 decisions.append(best)
     return decisions
