@@ -358,6 +358,16 @@
   ]);
 
   let clientForm = $state({ provider: 'youtube', client_id: '', client_secret: '', config_id: '' });
+  // Identificadores públicos de la app de Meta "ClipForge Publisher" (no son secretos).
+  const META_IDS = { client_id: '3808068232676949', config_id: '2205280860076888' };
+  function onProviderChange() {
+    if (clientForm.provider === 'instagram') {
+      if (!clientForm.client_id) clientForm.client_id = META_IDS.client_id;
+      if (!clientForm.config_id) clientForm.config_id = META_IDS.config_id;
+    } else if (clientForm.client_id === META_IDS.client_id) {
+      clientForm.client_id = '';
+    }
+  }
   async function saveClient(event: SubmitEvent) {
     event.preventDefault();
     const { provider, client_id, client_secret } = clientForm;
@@ -1114,7 +1124,7 @@
             <h2 class="font-semibold">Credenciales de las apps de Google y Meta</h2>
             <p class="text-sm text-muted">Se guardan cifradas y ni esta pantalla las vuelve a mostrar.</p>
             <form onsubmit={saveClient} class="grid gap-3 md:grid-cols-4">
-              <select bind:value={clientForm.provider} class={input}>
+              <select bind:value={clientForm.provider} onchange={onProviderChange} class={input}>
                 <option value="youtube">Google (YouTube) {overview?.setup?.youtube_app ? '✓' : ''}</option>
                 <option value="instagram">Meta (Instagram) {overview?.setup?.instagram_app ? '✓' : ''}</option>
               </select>
