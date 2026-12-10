@@ -1,0 +1,27 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Abrir ClipForge",
+      "type": "shell",
+      "command": "Start-Process http://127.0.0.1:8765",
+      "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } },
+      "presentation": { "reveal": "never" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Reiniciar ClipForge",
+      "type": "shell",
+      "command": "Stop-ScheduledTask -TaskName ClipForge; Start-Sleep 3; Start-ScheduledTask -TaskName ClipForge; 'Reiniciado'",
+      "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } },
+      "problemMatcher": []
+    },
+    {
+      "label": "Ver registro de ClipForge",
+      "type": "shell",
+      "command": "Get-Content \"$env:LOCALAPPDATA\\ClipForge\\logs\\engine.log\" -Tail 60 -Wait",
+      "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } },
+      "problemMatcher": []
+    }
+  ]
+}
