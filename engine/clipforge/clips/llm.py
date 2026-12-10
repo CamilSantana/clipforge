@@ -73,7 +73,7 @@ class LocalAI:
     async def _generate(self, model: str, prompt: str, schema: dict, images: list[str] | None = None) -> Any:
         body: dict[str, Any] = {
             "model": model, "prompt": prompt, "stream": False, "format": schema,
-            "think": False, "keep_alive": 0,  # libera la VRAM al terminar (GPU compartida)
+            "think": False, "keep_alive": "30s",  # sigue cargado entre llamadas seguidas; luego libera la VRAM
             # num_predict: qwen3-vl razona a escondidas (~2000 tokens) aunque think=False.
             "options": {"temperature": 0.3, "num_ctx": 8192, "num_predict": 6144},
         }
