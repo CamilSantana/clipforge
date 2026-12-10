@@ -69,13 +69,7 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt else None
 
 
-def median_views(db) -> dict[str, float]:
-    out: dict[str, list[int]] = {}
-    rows = db.execute(select(Account.platform, Publication.views).join(Account, Publication.account_id == Account.id)
-                      .where(Publication.views.is_not(None), Publication.status == "published")).all()
-    for platform, views in rows:
-        out.setdefault(platform, []).append(views)
-    return {p: float(statistics.median(v)) for p, v in out.items() if len(v) >= 3}
+median_views = radar.median_views
 
 
 def campaign_dict(c: Campaign, rank: dict | None = None, full: bool = False) -> dict:

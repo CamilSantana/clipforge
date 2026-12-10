@@ -141,12 +141,13 @@ def title_variant(title: str, n: int) -> str:
 
 def _campaign_values(db, mine: set[str]) -> dict[int, dict]:
     out = {}
+    medians = radar.median_views(db)  # tus vistas reales; 1.100 mientras no haya datos
     for c in db.scalars(select(Campaign).where(Campaign.status == "active")):
         snaps = [(s.at, s.spent) for s in db.scalars(select(BudgetSnapshot).where(BudgetSnapshot.campaign_id == c.id))]
         data = {"status": c.status, "platforms": c.platforms, "cpm": c.cpm, "max_per_clip": c.max_per_clip,
                 "min_views": c.min_views, "budget_total": c.budget_total, "budget_spent": c.budget_spent,
                 "deadline": c.deadline, "rules": c.rules}
-        out[c.id] = {"campaign": c, "rank": radar.rank_campaign(data, {}, mine, snaps)}
+        out[c.id] = {"campaign": c, "rank": radar.rank_campaign(data, medians, mine, snaps)}
     return out
 
 

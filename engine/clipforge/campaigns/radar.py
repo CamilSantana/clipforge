@@ -104,3 +104,18 @@ def rank_campaign(c: dict, medians: dict[str, float], my_platforms: set[str],
                    "factor": race.factor},
         "blockers": blockers,
     }
+
+
+def median_views(db) -> dict[str, float]:
+    """Mediana real de vistas por plataforma (con al menos 3 clips publicados)."""
+    import statistics
+
+    from sqlalchemy import select
+
+    from ..storage.models import Account, Publication
+    out: dict[str, list[int]] = {}
+    rows = db.execute(select(Account.platform, Publication.views).join(Account, Publication.account_id == Account.id)
+                      .where(Publication.views.is_not(None), Publication.status == "published")).all()
+    for platform, views in rows:
+        out.setdefault(platform, []).append(views)
+    return {p: float(statistics.median(v)) for p, v in out.items() if len(v) >= 3}
