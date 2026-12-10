@@ -51,6 +51,7 @@ class PublishIn(BaseModel):
 class ClientIn(BaseModel):
     client_id: str = Field(min_length=5, max_length=300)
     client_secret: str = Field(min_length=5, max_length=300)
+    config_id: str = Field(default="", max_length=40, pattern=r"^[0-9]*$")
 
 
 class TelegramIn(BaseModel):
@@ -408,7 +409,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
     @app.post("/api/providers/{provider}/client")
     def set_client(provider: str, body: ClientIn, _: AdminDep) -> dict:
         try:
-            oauth.set_client(provider, body.client_id.strip(), body.client_secret.strip())
+            oauth.set_client(provider, body.client_id.strip(), body.client_secret.strip(), body.config_id.strip())
         except OAuthError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
         return {"configured": True}
@@ -416,6 +417,9 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
     @app.post("/api/oauth/{provider}/start")
     def oauth_start(provider: str, _: AdminDep) -> dict:
         redirect = f"http://127.0.0.1:{settings.port}/oauth/callback/{provider}"
+        if provider == "instagram":
+            # Meta solo acepta URIs https: pasa por el rebote https local (https_bounce.py).
+            redirect = f"https://localhost:{settings.https_bounce_port}/oauth/callback/{provider}"
         try:
             return {"url": oauth.start(provider, redirect)}
         except OAuthError as exc:

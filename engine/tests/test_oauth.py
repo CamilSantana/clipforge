@@ -61,3 +61,28 @@ def test_provider_endpoints_need_admin(client):
     r = client.post("/api/providers/youtube/client", json={"client_id": "abcdef", "client_secret": "ghijkl"})
     assert r.status_code == 200
     assert client.post("/api/oauth/youtube/start").json()["url"].startswith("https://accounts.google.com/")
+
+
+def test_instagram_uses_config_id_and_https_bounce(state):
+    oauth = OAuthManager(state, httpx.AsyncClient(transport=httpx.MockTransport(fake_google)))
+    oauth.set_client("instagram", "123456789", "metasecret", "2205280860076888")
+    url = oauth.start("instagram", "https://localhost:8766/oauth/callback/instagram")
+    q = parse_qs(urlparse(url).query)
+    assert q["config_id"] == ["2205280860076888"]
+    assert "scope" not in q
+    assert q["redirect_uri"] == ["https://localhost:8766/oauth/callback/instagram"]
+
+
+def test_https_bounce_forwards_only_instagram(tmp_path):
+    from starlette.testclient import TestClient
+
+    from clipforge.https_bounce import build_app, ensure_cert
+    cert, key = ensure_cert(tmp_path)
+    assert cert.read_text().startswith("-----BEGIN CERTIFICATE")
+    assert ensure_cert(tmp_path) == (cert, key)  # se reutiliza
+    c = TestClient(build_app(8765))
+    r = c.get("/oauth/callback/instagram", params={"code": "abc", "state": "st", "extra": "x"},
+              follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "http://127.0.0.1:8765/oauth/callback/instagram?code=abc&state=st"
+    assert c.get("/oauth/callback/youtube", follow_redirects=False).status_code == 404

@@ -357,14 +357,16 @@
     { name: 'Descartados', tint: 'text-bad', items: clips.filter((c) => c.status === 'discarded') },
   ]);
 
-  let clientForm = $state({ provider: 'youtube', client_id: '', client_secret: '' });
+  let clientForm = $state({ provider: 'youtube', client_id: '', client_secret: '', config_id: '' });
   async function saveClient(event: SubmitEvent) {
     event.preventDefault();
     const { provider, client_id, client_secret } = clientForm;
-    await act(() => api(`/api/providers/${provider}/client`, { method: 'POST', body: JSON.stringify({ client_id, client_secret }) }),
+    const config_id = provider === 'instagram' ? clientForm.config_id.trim() : '';
+    await act(() => api(`/api/providers/${provider}/client`, { method: 'POST', body: JSON.stringify({ client_id, client_secret, config_id }) }),
       'Credenciales guardadas cifradas.');
     clientForm.client_id = '';
     clientForm.client_secret = '';
+    clientForm.config_id = '';
   }
   async function connect(provider: string) {
     try {
@@ -1116,8 +1118,11 @@
                 <option value="youtube">Google (YouTube) {overview?.setup?.youtube_app ? '✓' : ''}</option>
                 <option value="instagram">Meta (Instagram) {overview?.setup?.instagram_app ? '✓' : ''}</option>
               </select>
-              <input placeholder="Client ID" autocomplete="off" bind:value={clientForm.client_id} class={input} />
-              <input placeholder="Client secret" type="password" autocomplete="off" bind:value={clientForm.client_secret} class={input} />
+              <input placeholder={clientForm.provider === 'instagram' ? 'Identificador de la app' : 'Client ID'} autocomplete="off" bind:value={clientForm.client_id} class={input} />
+              <input placeholder={clientForm.provider === 'instagram' ? 'Clave secreta de la app' : 'Client secret'} type="password" autocomplete="off" bind:value={clientForm.client_secret} class={input} />
+              {#if clientForm.provider === 'instagram'}
+                <input placeholder="Identificador de configuración (inicio de sesión para empresas)" autocomplete="off" inputmode="numeric" bind:value={clientForm.config_id} class="{input} md:col-span-2" />
+              {/if}
               <button class={btn}>Guardar</button>
             </form>
           </section>

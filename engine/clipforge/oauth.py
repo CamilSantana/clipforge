@@ -88,12 +88,19 @@ class OAuthManager:
         self._pending: dict[str, _Pending] = {}
 
     # --- credenciales de la app (client id / secret) -------------------------
-    def set_client(self, provider: str, client_id: str, client_secret: str) -> None:
+    def set_client(self, provider: str, client_id: str, client_secret: str, config_id: str = "") -> None:
         self._provider(provider)
         with self.state.sessions.begin() as db:
             put_secret(db, self.state.vault, f"app:{provider}", "client_id", client_id)
             put_secret(db, self.state.vault, f"app:{provider}", "client_secret", client_secret)
-            record(db, "admin", "oauth.client_set", provider=provider)
+            if config_id:
+                put_secret(db, self.state.vault, f"app:{provider}", "config_id", config_id)
+            record(db, "admin", "oauth.client_set", provider=provider, config=bool(config_id))
+
+    def _config_id(self, provider: str) -> str:
+        """Configuración de "Inicio de sesión con Facebook para empresas" (Meta)."""
+        with self.state.sessions() as db:
+            return get_secret(db, self.state.vault, f"app:{provider}", "config_id") or ""
 
     def _client(self, provider: str) -> tuple[str, str]:
         with self.state.sessions() as db:
@@ -135,6 +142,12 @@ class OAuthManager:
             "code_challenge_method": "S256",
             **prov.extra_auth,
         }
+        if provider == "instagram":
+            config_id = self._config_id(provider)
+            if config_id:
+                # Inicio de sesión para empresas: los permisos van en la configuración.
+                params.pop("scope")
+                params["config_id"] = config_id
         return f"{prov.auth_url}?{urlencode(params)}"
 
     def _gc(self) -> None:

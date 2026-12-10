@@ -20,6 +20,8 @@ def main() -> None:
         sys.stdout = sys.stderr = stream
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from .https_bounce import start_in_thread
+    start_in_thread(settings.port, settings.https_bounce_port, settings.data_dir / "certs")
     uvicorn.run(create_app(settings), host=settings.host, port=settings.port,
                 proxy_headers=False, server_header=False, log_level="info", log_config=None)
 

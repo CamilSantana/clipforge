@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     data_dir: Path = Field(default_factory=default_data_dir)
     host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=1024, le=65535)
+    # Rebote https local para el inicio de sesión de Meta (exige https en la redirección).
+    https_bounce_port: int = Field(default=8766, ge=1024, le=65535)
     # Modo ensayo: todo corre igual, pero nada se publica de verdad.
     dry_run: bool = True
     # Espacio mínimo libre en disco antes de frenar renders y descargas.
