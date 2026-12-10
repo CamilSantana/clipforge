@@ -267,3 +267,21 @@ def test_map_campaign_clipeamos_format():
     blocked = map_campaign({**items[0], "puede_subir": False})
     assert blocked["status"] == "paused"
     assert _stable_brief({"hashtags": ["#a"], "mis_cifras": {"ganado": 3}, "presupuesto_disponible_cents": 1}) == {"hashtags": ["#a"]}
+
+
+def test_contentrewards_query_state_shape():
+    import json as _json
+    from clipforge.campaigns.contentrewards import parse_discover
+    from clipforge.campaigns.sync import map_campaign
+    row = {"campaign": {"id": "a27", "title": "TJR Clipping", "description": "Clip TJR", "platforms": ["instagram", "youtube"],
+                        "budgetTotalRaw": 100000, "budgetSpentRaw": 36650.85, "availableBudgetRaw": 63349.15,
+                        "maxPayoutCents": 50000, "payoutSortRaw": 0.65, "ratePer1kLabel": "$$0.65", "type": "cpm",
+                        "requiresApplication": False},
+           "metrics": {"budgetSpentCents": 3665085}}
+    chunk = '7a:["$","$L6b",null,{"state":{"queries":[{"state":{"data":[' + _json.dumps(row) + ']}}]}}]'
+    html = '<script>self.__next_f.push([1,' + _json.dumps(chunk) + '])</script>'
+    items = parse_discover(html)
+    assert len(items) == 1
+    d = map_campaign(items[0])
+    assert d["cpm"] == {"instagram": 0.65, "youtube": 0.65}
+    assert d["budget_total"] == 100000 and d["max_per_clip"] == 500

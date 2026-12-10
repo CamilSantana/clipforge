@@ -18,10 +18,10 @@ import httpx
 
 log = logging.getLogger("clipforge.contentrewards")
 
-DISCOVER_URL = "https://contentrewards.com/discover"
+DISCOVER_URL = "https://contentrewards.com/c/discover"
 CAMPAIGN_URL = "https://contentrewards.com/c/campaigns/{id}"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ClipForge/0.7 (+uso personal, 1 lectura cada 30 min)"
-MARKERS = ("rewardPer1k", "totalBudget", "budgetSpent", "rewardRate", "cpm")
+MARKERS = ("ratePer1kLabel", "payoutSortRaw", "budgetTotalRaw", "rewardPer1k", "totalBudget")
 
 
 def _unescape_flight(html: str) -> str:
@@ -93,25 +93,34 @@ def _first(obj: dict, *names: str) -> Any:
 
 def to_campaign(obj: dict) -> dict | None:
     """Convierte un objeto de la página al formato flexible que entiende map_campaign."""
+    if isinstance(obj.get("campaign"), dict):  # {"campaign": {...}, "metrics": {...}}
+        obj = obj["campaign"]
     cid = _first(obj, "campaignId", "id", "slug")
     name = _first(obj, "title", "name")
-    rate = _num(_first(obj, "rewardPer1kUsd", "rewardPer1k", "rewardRate", "cpm", "ratePer1k"))
+    rate = _num(_first(obj, "payoutSortRaw", "rewardPer1kUsd", "ratePer1kLabel", "rewardPer1k", "rewardRate", "ratePer1k"))
     if cid is None or not name or rate is None:
         return None
-    total = _num(_first(obj, "totalBudgetUsd", "totalBudget", "budget"))
-    spent = _num(_first(obj, "budgetSpentUsd", "budgetSpent", "spent"))
+    total = _num(_first(obj, "budgetTotalRaw", "totalBudgetUsd", "totalBudget", "budget"))
+    spent = _num(_first(obj, "budgetSpentRaw", "budgetSpentUsd", "budgetSpent", "spent"))
+    if spent is None and total is not None and _num(obj.get("availableBudgetRaw")) is not None:
+        spent = round(total - _num(obj["availableBudgetRaw"]), 2)
+    if obj.get("type") not in (None, "cpm"):  # solo campañas que pagan por vistas
+        return None
     platforms = _first(obj, "platforms", "allowedPlatforms") or []
     if isinstance(platforms, str):
         platforms = re.split(r"[,/|]", platforms)
     platforms = [p.get("name") if isinstance(p, dict) else p for p in platforms]
     status = str(_first(obj, "status") or "active").lower()
     reqs = _first(obj, "requirements", "rules", "description")
+    if obj.get("requiresApplication"):
+        reqs = "Requiere solicitar acceso en Content Rewards.\n" + str(reqs or "")
     if isinstance(reqs, list):
         reqs = "\n".join(f"- {r}" for r in reqs if r)
     return {
         "id": str(cid), "title": str(name), "status": status, "platforms": platforms,
         "cpm": rate, "budget_total": total, "budget_spent": spent,
-        "max_per_clip": _num(_first(obj, "maxPayoutPerClip", "maxPayout", "maxPerClip")),
+        "max_per_clip": (_num(obj["maxPayoutCents"]) / 100 if _num(obj.get("maxPayoutCents")) is not None
+                         else _num(_first(obj, "maxPayoutPerClip", "maxPayout", "maxPerClip"))),
         "brief": str(reqs or ""), "url": CAMPAIGN_URL.format(id=cid),
     }
 
