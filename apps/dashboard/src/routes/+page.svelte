@@ -785,7 +785,7 @@
         <section class="flex flex-wrap gap-4">
           <div class="{panel} flex min-w-0 flex-[3_1_460px] flex-col gap-3">
             <h2 class="font-semibold">Radar de campañas</h2>
-            {#each campaigns.slice(0, 4) as c (c.id)}
+            {#each campaigns.filter((c) => c.status === 'active').slice(0, 4) as c (c.id)}
               <button class="flex items-center justify-between gap-3 rounded-xl border border-[#2A2840] bg-[#191830] px-3 py-2 text-left text-[13px]" onclick={() => openCampaign(c.id)}>
                 <span class="truncate font-semibold">{c.name}</span><span class="shrink-0 text-ok">{money(c.rank?.expected_per_clip)}/clip</span>
               </button>
