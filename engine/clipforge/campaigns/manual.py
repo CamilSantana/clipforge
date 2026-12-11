@@ -1,0 +1,67 @@
+"""Reglas del brief que ClipForge NO puede cumplir sola y necesitan a limo.
+
+Si una campaña tiene alguna, el autopiloto no la trabaja hasta que limo marque
+"Ya las hice". Si el brief cambia y aparece una tarea nueva, vuelve a pedir el check.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+
+# (patrón en el brief, tarea para limo)
+CHECKS: list[tuple[str, str]] = [
+    (r"link in (?:your )?bio|in (?:your |the )?bio\b|en (?:tu |la )?bio\b|biograf",
+     "Poner en la bio de tus cuentas lo que pide la campaña (Instagram no deja cambiarla por API)."),
+    (r"dedicated (?:page|account)s?|new (?:page|account)s?|fan ?page|cuentas? dedicad|p[aá]ginas? dedicad|new pages",
+     "Usar cuentas dedicadas solo a esta campaña: elige o crea las cuentas y asígnalas."),
+    (r"(?:official|specified|campaign|trending) (?:sound|audio)|set (?:each clip|it) to the (?:official )?sound|"
+     r"sonido oficial|audio oficial|usar el sonido",
+     "Usar el sonido oficial dentro de la app (TikTok/Instagram); no se puede poner por API."),
+    (r"\bdiscord\b", "Unirte al Discord de la campaña si lo exige."),
+    (r"requires? (?:an )?application|apply (?:to|for)|solicitar acceso|requiere solicitar",
+     "Solicitar acceso a la campaña en la plataforma y esperar a que te acepten."),
+    (r"\bshield\b|screen ?record|grabaci[oó]n de pantalla",
+     "Grabación de pantalla o verificación (Shield) desde tu móvil."),
+    (r"(?:us|uk|usa|united states|american|au)[ /+,&a-z]{0,12}(?:audience|viewers)|audience (?:must be|from)|"
+     r"only (?:us|uk|usa)\b|(?:us|uk)\s*\+\s*(?:uk|us)",
+     "Confirmar que tus cuentas tienen el público del país que pide (EE. UU./Reino Unido…)."),
+    (r"google sheet|tracker sheet|spreadsheet|notion|typeform|google form|form to submit|fill (?:out|in) (?:the|this) form",
+     "Rellenar el formulario u hoja externa que pide la campaña."),
+    (r"carousel|carrusel|slideshow", "Formato carrusel/slideshow: ClipForge solo hace videos."),
+]
+
+
+MATERIAL_TASK = "Pasar el material de la campaña a ClipForge (bandeja o enlace), si no está en un canal del brief."
+
+
+def manual_rules(rules: dict | None, brief: str, joined_material: bool = False) -> list[str]:
+    """Lista de tareas para limo, sin duplicados y en orden."""
+    rules = rules or {}
+    low = (brief or "").lower()
+    out: list[str] = []
+    for pat, task in CHECKS:
+        if re.search(pat, low, re.I) and task not in out:
+            out.append(task)
+    # Sin canales autorizados ni enlaces de material: no hay de dónde sacar clips.
+    has_source = bool(rules.get("source_channels")) or "drive.google" in low or "dropbox.com" in low
+    if not has_source and not joined_material:
+        task = "Pasar el material de la campaña a ClipForge (bandeja o enlace), si no está en un canal del brief."
+        if task not in out:
+            out.append(task)
+    return out
+
+
+def manual_hash(tasks: list[str]) -> str:
+    return hashlib.sha256("\n".join(tasks).encode()).hexdigest()[:16]
+
+
+def manual_pending(rules: dict | None, brief: str, has_material: bool = False) -> list[str]:
+    """Tareas aún sin confirmar (vacío = la campaña puede trabajar). Con material ya en ClipForge
+    (has_material) la tarea de pasar el material cuenta como hecha."""
+    rules = rules or {}
+    tasks = manual_rules(rules, brief)
+    if not tasks or rules.get("manual_ack") == manual_hash(tasks):
+        return []
+    left = [t for t in tasks if not (has_material and t == MATERIAL_TASK)]
+    return left

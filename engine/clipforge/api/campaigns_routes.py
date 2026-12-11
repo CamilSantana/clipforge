@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from ..audit import record
 from ..campaigns import radar, trends
+from ..campaigns.manual import manual_hash, manual_pending, manual_rules
 from ..campaigns.compliance import check
 from ..campaigns.rules import Rules
 from ..campaigns.sync import learn_from_rejection, read_rules, upsert_campaign
@@ -40,6 +41,10 @@ class CampaignIn(BaseModel):
 
 class BriefIn(BaseModel):
     brief: str = Field(min_length=1, max_length=20000)
+
+
+class ManualAckIn(BaseModel):
+    done: bool
 
 
 class BudgetIn(BaseModel):
@@ -77,6 +82,9 @@ def campaign_dict(c: Campaign, rank: dict | None = None, full: bool = False) -> 
          "platforms": c.platforms, "cpm": c.cpm, "max_per_clip": c.max_per_clip, "min_views": c.min_views,
          "budget_total": c.budget_total, "budget_spent": c.budget_spent, "language": c.language,
          "deadline": _iso(c.deadline), "updated_at": _iso(c.updated_at), "rules": c.rules, "rank": rank}
+    tasks = manual_rules(c.rules, c.brief_text or "")
+    d["manual_rules"] = tasks
+    d["manual_pending"] = bool(manual_pending(c.rules, c.brief_text or ""))
     if full:
         d["brief"] = c.brief_text
     return d
@@ -143,6 +151,23 @@ def register_campaign_routes(app: FastAPI, state: AppState, ai, mcp, notify) -> 
         with st.sessions.begin() as db:
             record(db, device.name, "campaign.brief_set", campaign_id=cid)
             return {"rules": db.get(Campaign, cid).rules}
+
+    @app.post("/api/campaigns/{cid}/manual-ack")
+    def manual_ack(cid: int, body: ManualAckIn, st: StateDep, device: AdminDep) -> dict:
+        """limo confirma que hizo las tareas que ClipForge no puede hacer sola."""
+        with st.sessions.begin() as db:
+            c = db.get(Campaign, cid)
+            if c is None:
+                raise HTTPException(404, "Campaña inexistente")
+            rules = dict(c.rules or {})
+            tasks = manual_rules(rules, c.brief_text or "")
+            if body.done and tasks:
+                rules["manual_ack"] = manual_hash(tasks)
+            else:
+                rules.pop("manual_ack", None)
+            c.rules = rules
+            record(db, device.name, "campaign.manual_ack", campaign_id=cid, done=body.done, tasks=len(tasks))
+            return {"manual_pending": bool(manual_pending(rules, c.brief_text or ""))}
 
     @app.post("/api/campaigns/{cid}/budget")
     def set_budget(cid: int, body: BudgetIn, st: StateDep, _: AdminDep) -> dict:

@@ -787,7 +787,7 @@
             <h2 class="font-semibold">Radar de campañas</h2>
             {#each campaigns.filter((c) => c.status === 'active').slice(0, 4) as c (c.id)}
               <button class="flex items-center justify-between gap-3 rounded-xl border border-[#2A2840] bg-[#191830] px-3 py-2 text-left text-[13px]" onclick={() => openCampaign(c.id)}>
-                <span class="truncate font-semibold">{c.name}</span><span class="shrink-0 text-ok">{money(c.rank?.expected_per_clip)}/clip</span>
+                <span class="truncate font-semibold">{c.name}</span>{#if c.manual_pending}<span class="shrink-0 text-warn" title="Tiene tareas para ti">✋ tareas</span>{/if}<span class="shrink-0 text-ok">{money(c.rank?.expected_per_clip)}/clip</span>
               </button>
             {:else}
               <p class="text-sm text-muted">Conecta Clipeamos o añade una campaña para ver cuánto deja cada una.</p>
@@ -906,19 +906,41 @@
                 <div><p class="text-[12px] text-muted">Vistas mínimas</p><p class="font-display text-xl font-bold">{campaign.rules?.min_views ?? campaign.min_views ?? '—'}</p></div>
                 <div><p class="text-[12px] text-muted">Presupuesto restante</p><p class="font-display text-xl font-bold">{campaign.budget_total ? money(campaign.budget_total - (campaign.budget_spent ?? 0), 0) : '—'}</p></div>
               </div>
-              <h3 class="mt-2 text-sm font-semibold">Reglas que se cumplirán solas</h3>
-              <ul class="flex flex-col gap-1 text-[13px]">
-                {#each campaign.rules?.required_text ?? [] as t (t)}<li>• Texto obligatorio: «{t}»</li>{/each}
-                {#if campaign.rules?.required_hashtags?.length}<li>• Hashtags: {campaign.rules.required_hashtags.join(' ')}</li>{/if}
-                {#if campaign.rules?.required_mentions?.length}<li>• Menciones: {campaign.rules.required_mentions.join(' ')}</li>{/if}
-                {#if campaign.rules?.min_duration || campaign.rules?.max_duration}<li>• Duración: {campaign.rules.min_duration ?? 0}–{campaign.rules.max_duration ?? '∞'} s</li>{/if}
-                {#if campaign.rules?.platforms?.length}<li>• Plataformas: {campaign.rules.platforms.join(', ')}</li>{/if}
-                {#if campaign.rules?.template}<li>• Plantilla: {campaign.rules.template}</li>{/if}
-                {#if campaign.rules?.language}<li>• Idioma: {campaign.rules.language}</li>{/if}
-                {#each campaign.rules?.forbidden ?? [] as f (f)}<li class="text-bad">• Prohibido: {f}</li>{/each}
-                {#each campaign.rules?.notes ?? [] as n (n)}<li class="text-muted">• {n}</li>{/each}
-                {#each campaign.rules?.learned ?? [] as l (l)}<li class="text-warn">• Aprendido de un rechazo: {l}</li>{/each}
-              </ul>
+              <div class="mt-2 grid gap-4 md:grid-cols-2">
+                <section aria-labelledby="reglas-solas" class="flex flex-col gap-2 rounded-xl border border-[#2A2840] bg-[#191830] p-4">
+                  <h3 id="reglas-solas" class="text-base font-semibold text-ok">✓ Se cumplen solas</h3>
+  <ul class="flex flex-col gap-1 text-[14px] leading-relaxed">
+                  {#each campaign.rules?.required_text ?? [] as t (t)}<li>• Texto obligatorio: «{t}»</li>{/each}
+                  {#if campaign.rules?.required_hashtags?.length}<li>• Hashtags: {campaign.rules.required_hashtags.join(' ')}</li>{/if}
+                  {#if campaign.rules?.required_mentions?.length}<li>• Menciones: {campaign.rules.required_mentions.join(' ')}</li>{/if}
+                  {#if campaign.rules?.min_duration || campaign.rules?.max_duration}<li>• Duración: {campaign.rules.min_duration ?? 0}–{campaign.rules.max_duration ?? '∞'} s</li>{/if}
+                  {#if campaign.rules?.platforms?.length}<li>• Plataformas: {campaign.rules.platforms.join(', ')}</li>{/if}
+                  {#if campaign.rules?.template}<li>• Plantilla: {campaign.rules.template}</li>{/if}
+                  {#if campaign.rules?.language}<li>• Idioma: {campaign.rules.language}</li>{/if}
+                  {#each campaign.rules?.forbidden ?? [] as f (f)}<li class="text-bad">• Prohibido: {f}</li>{/each}
+                  {#each campaign.rules?.notes ?? [] as n (n)}<li class="text-muted">• {n}</li>{/each}
+                  {#each campaign.rules?.learned ?? [] as l (l)}<li class="text-warn">• Aprendido de un rechazo: {l}</li>{/each}
+                </ul>
+                </section>
+                <section aria-labelledby="reglas-tuyas" class="flex flex-col gap-2 rounded-xl border p-4 {campaign.manual_pending ? 'border-warn bg-[#2a2213]' : 'border-[#2A2840] bg-[#191830]'}">
+                  <h3 id="reglas-tuyas" class="text-base font-semibold {campaign.manual_pending ? 'text-warn' : 'text-ok'}">{campaign.manual_rules?.length ? '✋ Tienes que hacerlas tú' : '✓ Nada que hacer por tu parte'}</h3>
+                  {#if campaign.manual_rules?.length}
+                    <ul class="flex flex-col gap-1 text-[14px] leading-relaxed">
+                      {#each campaign.manual_rules as t (t)}<li>• {t}</li>{/each}
+                    </ul>
+                    {#if isAdmin}
+                      <label class="mt-1 flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-line px-3 text-[14px] font-semibold">
+                        <input type="checkbox" class="size-5 accent-[#8B5CF6]" checked={!campaign.manual_pending}
+                          onchange={(e) => campaignPost('/manual-ack', { done: (e.currentTarget as HTMLInputElement).checked }, (e.currentTarget as HTMLInputElement).checked ? 'Listo: la campaña ya puede empezar.' : 'La campaña queda en espera.')} />
+                        Ya las hice: la campaña puede empezar
+                      </label>
+                    {/if}
+                    <p class="text-[13px] {campaign.manual_pending ? 'text-warn' : 'text-ok'}" role="status">{campaign.manual_pending ? 'En espera: no se publicará nada de esta campaña hasta que marques la casilla.' : 'Confirmado: la campaña puede trabajar.'}</p>
+                  {:else}
+                    <p class="text-[14px] text-muted">ClipForge puede trabajar esta campaña sola en cuanto la marques como unida.</p>
+                  {/if}
+                </section>
+              </div>
               {#if isAdmin}
                 <label class="mt-2 flex flex-col gap-1 text-sm">Brief
                   <textarea class="{input} min-h-40" bind:value={briefDraft}></textarea></label>

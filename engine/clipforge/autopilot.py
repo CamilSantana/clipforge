@@ -27,6 +27,7 @@ from sqlalchemy import func, select
 
 from .audit import record
 from .campaigns import radar
+from .campaigns.manual import manual_pending
 from .campaigns.compliance import check
 from .campaigns.rules import Rules
 from .state import AppState
@@ -223,8 +224,18 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
                 if clip_lang != lang:
                     continue  # las cuentas en inglés reciben la versión traducida del clip
                 duration = float((clip.score_detail or {}).get("duration") or clip.end - clip.start)
-                options = [src.campaign_id] if src and src.campaign_id else [
-                    cid for cid, v in camps.items() if v["campaign"].joined and acc.platform in (v["campaign"].platforms or [])]
+                def _ready(cid: int, has_material: bool = False) -> bool:
+                    # Unida y sin tareas manuales pendientes (limo marca "Ya las hice").
+                    v = camps.get(cid)
+                    return bool(v and v["campaign"].joined and not manual_pending(
+                        v["campaign"].rules, v["campaign"].brief_text or "", has_material=has_material))
+                if src and src.campaign_id:
+                    if not _ready(src.campaign_id, has_material=True):
+                        continue  # el material es de esa campaña: espera a que esté lista
+                    options = [src.campaign_id]
+                else:
+                    options = [cid for cid, v in camps.items() if _ready(cid)
+                               and acc.platform in (v["campaign"].platforms or [])]
                 for cid in options or [None]:
                     value_campaign = 0.01  # sin campaña: vale por el crecimiento de la cuenta
                     title, description = title_variant(clip.title, len(owners)), ""

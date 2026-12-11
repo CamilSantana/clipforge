@@ -211,7 +211,7 @@ async def read_rules(brief: str, ai) -> Rules:
 def rules_diff(old: dict, new: dict) -> list[str]:
     out = []
     for key in sorted(set(old) | set(new)):
-        if key == "learned":
+        if key in ("learned", "manual_ack"):
             continue
         if old.get(key) != new.get(key):
             out.append(f"{key}: {old.get(key)!r} → {new.get(key)!r}")
@@ -232,8 +232,9 @@ async def upsert_campaign(state: AppState, source: str, data: dict, ai, notify=N
     rules = None
     if new_hash and (new_hash != old_hash or force_rules):
         rules = (await read_rules(brief, ai)).to_dict()
-        if old_rules.get("learned"):
-            rules["learned"] = old_rules["learned"]
+        for keep in ("learned", "manual_ack"):  # el check sigue valiendo si las tareas no cambian (hash)
+            if old_rules.get(keep):
+                rules[keep] = old_rules[keep]
     elif brief and "source_channels" not in old_rules and old_hash:
         # Campañas guardadas antes de existir las fuentes autorizadas: se completan sin IA.
         quick = parse_brief(brief)

@@ -99,6 +99,7 @@ export type CampaignRow = {
   platforms: string[]; cpm: Record<string, number>; max_per_clip: number | null; min_views: number | null;
   budget_total: number | null; budget_spent: number | null; language: string | null; deadline: string | null;
   updated_at: string; rules: CampaignRules; rank: CampaignRank | null;
+  manual_rules?: string[]; manual_pending?: boolean;
 };
 export type CampaignDetail = CampaignRow & { brief: string; rejections: { reason: string; rule: string | null; at: string; clip_id: number | null }[] };
 export type GeneRow = { gene: string; value: string; wins: number; losses: number; seen: number; rate: number };
