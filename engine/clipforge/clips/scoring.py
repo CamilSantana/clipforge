@@ -149,7 +149,7 @@ def music_candidates(sig: Signals, duration: float, *, min_len: float = 8, max_l
         return []
     if duration <= max_len + 3:
         end = min(duration, max_len)
-        return [Candidate(0.0, round(end, 2), 50.0, {"modo": 1.0}, "", None, [(0.0, round(end, 2))])]
+        return [Candidate(0.0, round(end, 2), 60.0, {"modo": 1.0}, "", None, [(0.0, round(end, 2))])]
     length = max(min_len, min(max_len, 30.0))
     found = []
     t = 0.0
@@ -158,7 +158,7 @@ def music_candidates(sig: Signals, duration: float, *, min_len: float = 8, max_l
         val = (float(np.mean(sig.audio[lo:hi])) if sig.audio[lo:hi].size else 0.0) \
             + 0.8 * _mean(sig.audio_peak, lo, min(lo + 3, hi)) + 0.4 * _mean(sig.visual, lo, hi) \
             - 2.0 * _mean(sig.silence, lo, hi)
-        found.append(Candidate(round(t, 2), round(t + length, 2), round(50 + 10 * val, 2), {"modo": 1.0}, ""))
+        found.append(Candidate(round(t, 2), round(t + length, 2), round(60 + 10 * val, 2), {"modo": 1.0}, ""))
         t += 2.0
     found.sort(key=lambda c: c.score, reverse=True)
     chosen: list[Candidate] = []
