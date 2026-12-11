@@ -102,6 +102,8 @@ class Publication(Base):
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verified: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | fallo | ensayo
     auto: Mapped[bool] = mapped_column(Boolean, default=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cr_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ensayo|enviado|tarde|detenido
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +141,9 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
             pub.status = status
             if external_id:
                 pub.external_id, pub.url = external_id, url
+            if status in {"published", "simulated"}:
+                pub.published_at = datetime.now(UTC)
+            needs_cr = status in {"published", "simulated"} and pub.campaign_id is not None
             if status in {"published", "simulated"} and pub.clip_id:
                 clip = db.get(Clip, pub.clip_id)
                 if clip is not None:
@@ -149,6 +152,10 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
         if status == "published":
             from .learning import schedule_metrics
             schedule_metrics(state, pub_id)
+        if needs_cr:
+            # Content Rewards exige enviar el post en 30 min: va con prioridad alta.
+            state.queue.enqueue("cr_submit", {"publication_id": pub_id}, resource="net", priority=10,
+                                max_attempts=3, delay=timedelta(minutes=1))
         if status in {"published", "simulated"}:
             # Capa 5 del inspector: comprobar el video ya subido cuando la plataforma lo procese.
             state.queue.enqueue("verify_upload", {"publication_id": pub_id}, resource="net",

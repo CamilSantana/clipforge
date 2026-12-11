@@ -1121,6 +1121,13 @@
         </section>
         {#if isAdmin}
           <section class="{panel} flex flex-col gap-3">
+            <h2 class="font-semibold">Enviador de Content Rewards</h2>
+            <p class="text-sm text-muted">Envía cada clip publicado a su campaña en pocos minutos (Content Rewards exige hacerlo en 30). Inicia sesión una vez en la ventana que se abre en este PC. Si sale un captcha o caduca la sesión, se detiene y te avisa.</p>
+            <button class="{btn} self-start" onclick={() => act(() => api('/api/cr/login', { method: 'POST' }), 'Se abrió la ventana de Content Rewards en este PC: inicia sesión (tienes 10 minutos).')}>Iniciar sesión en Content Rewards</button>
+          </section>
+        {/if}
+        {#if isAdmin}
+          <section class="{panel} flex flex-col gap-3">
             <h2 class="font-semibold">Credenciales de las apps de Google y Meta</h2>
             <p class="text-sm text-muted">Se guardan cifradas y ni esta pantalla las vuelve a mostrar.</p>
             <form onsubmit={saveClient} class="grid gap-3 md:grid-cols-4">

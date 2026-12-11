@@ -1,0 +1,265 @@
+"""Enviador de Content Rewards: entrega el enlace de un clip publicado a su campaña.
+
+Content Rewards no tiene API para clippers y exige enviar cada post en los 30 minutos
+siguientes a publicarlo (términos para clippers, 7.12). Este módulo maneja un navegador
+propio en esta máquina (Edge con un perfil aparte dentro de data_dir/cr-browser):
+
+- El usuario inicia sesión UNA vez en una ventana visible (contraseña y códigos los pone
+  él). Chromium guarda las cookies cifradas con DPAPI de Windows, en su perfil de usuario.
+- Solo se navega a contentrewards.com y whop.com (y sus subdominios).
+- Los pasos del formulario viven en data_dir/cr-steps.json para poder ajustarlos sin
+  tocar código cuando la web cambie.
+- Si aparece un captcha, la sesión se cierra o falta un botón, se detiene y avisa:
+  nunca intenta saltarse una verificación.
+- En modo ensayo no se envía nada: solo se simula y se registra.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+log = logging.getLogger("clipforge.cr_submitter")
+
+ALLOWED_HOSTS = ("contentrewards.com", "whop.com")
+LOGIN_URL = "https://contentrewards.com/c/discover"
+SUBMIT_WINDOW = timedelta(minutes=30)
+CAPTCHA_HINTS = ("captcha", "verify you are human", "verifica que eres humano", "are you a robot",
+                 "challenges.cloudflare.com", "hcaptcha", "recaptcha", "turnstile")
+
+# Pasos por defecto (se aprenden con la sesión real y se guardan en cr-steps.json).
+DEFAULT_STEPS: list[dict[str, Any]] = [
+    {"action": "goto", "url": "{campaign_url}"},
+    {"action": "click", "text": "Submit"},
+    {"action": "fill", "placeholder": "link", "value": "{post_url}"},
+    {"action": "click", "text": "Submit", "last": True},
+    {"action": "expect_text", "any": ["submitted", "under review", "pending", "enviado", "en revisión"]},
+]
+
+
+class CRError(RuntimeError):
+    pass
+
+
+class CRAuthError(CRError):
+    """No hay sesión: el usuario debe iniciar sesión en la ventana del enviador."""
+
+
+class CRCaptchaError(CRError):
+    """La web pidió una verificación humana: se detiene y avisa."""
+
+
+def host_allowed(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS)
+
+
+def profile_dir(data_dir: Path) -> Path:
+    return data_dir / "cr-browser"
+
+
+def steps_path(data_dir: Path) -> Path:
+    return data_dir / "cr-steps.json"
+
+
+def load_steps(data_dir: Path) -> list[dict[str, Any]]:
+    p = steps_path(data_dir)
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, list) and data:
+                return data
+        except ValueError:
+            log.warning("cr-steps.json no es válido; uso los pasos por defecto")
+    return DEFAULT_STEPS
+
+
+def render(value: str, ctx: dict[str, str]) -> str:
+    return re.sub(r"\{(\w+)\}", lambda m: ctx.get(m.group(1), m.group(0)), value)
+
+
+def within_window(published_at: datetime, now: datetime | None = None) -> bool:
+    now = now or datetime.now(UTC)
+    pub = published_at if published_at.tzinfo else published_at.replace(tzinfo=UTC)
+    return now - pub <= SUBMIT_WINDOW
+
+
+def looks_like_captcha(text: str, frame_urls: list[str]) -> bool:
+    low = text.lower()
+    return any(h in low for h in CAPTCHA_HINTS) or any(
+        any(h in u.lower() for h in ("captcha", "turnstile", "challenges.cloudflare.com")) for u in frame_urls)
+
+
+async def _guard(page) -> None:
+    """Corta si la página salió de los dominios permitidos, pide captcha o perdió la sesión."""
+    if not host_allowed(page.url):
+        raise CRError(f"Navegación fuera de Content Rewards/Whop: {urlparse(page.url).hostname}")
+    body = (await page.inner_text("body"))[:20000]
+    if looks_like_captcha(body, [f.url for f in page.frames]):
+        raise CRCaptchaError("Content Rewards pidió una verificación humana")
+    if re.search(r"\b(log ?in|sign ?in|iniciar sesi[oó]n)\b", body[:3000], re.I) and "/login" in page.url:
+        raise CRAuthError("La sesión de Content Rewards caducó; vuelve a iniciar sesión en el enviador")
+
+
+def _locator(page, step: dict[str, Any]):
+    if "role" in step:
+        loc = page.get_by_role(step["role"], name=re.compile(step.get("name", ""), re.I))
+    elif "placeholder" in step:
+        loc = page.get_by_placeholder(re.compile(step["placeholder"], re.I))
+    elif "label" in step:
+        loc = page.get_by_label(re.compile(step["label"], re.I))
+    elif "css" in step:
+        loc = page.locator(step["css"])
+    else:
+        loc = page.get_by_text(re.compile(rf"^\s*{re.escape(step['text'])}\s*$", re.I))
+    return loc.last if step.get("last") else loc.first
+
+
+async def _launch(data_dir: Path, *, headless: bool):
+    from playwright.async_api import async_playwright
+
+    pw = await async_playwright().start()
+    ctx = await pw.chromium.launch_persistent_context(
+        str(profile_dir(data_dir)), channel="msedge", headless=headless,
+        viewport={"width": 1280, "height": 900}, locale="es-ES")
+    return pw, ctx
+
+
+async def login_window(data_dir: Path, wait_minutes: int = 10) -> bool:
+    """Abre la ventana visible para que el usuario inicie sesión; espera hasta que haya sesión."""
+    pw, ctx = await _launch(data_dir, headless=False)
+    try:
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        await page.goto(LOGIN_URL)
+        deadline = asyncio.get_running_loop().time() + wait_minutes * 60
+        while asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(5)
+            if await is_logged_in(ctx):
+                return True
+        return False
+    finally:
+        await ctx.close()
+        await pw.stop()
+
+
+async def is_logged_in(ctx) -> bool:
+    cookies = await ctx.cookies(["https://whop.com", "https://contentrewards.com"])
+    return any(c["name"].lower().startswith(("whop-core.access", "whop_session", "__session", "whop-core"))
+               for c in cookies)
+
+
+async def explore(data_dir: Path, url: str, click_text: str | None = None) -> dict[str, Any]:
+    """Lista botones, campos y diálogos de una página (sin datos personales) para aprender el formulario."""
+    if not host_allowed(url):
+        raise CRError("Solo se exploran páginas de Content Rewards/Whop")
+    pw, ctx = await _launch(data_dir, headless=True)
+    try:
+        page = await ctx.new_page()
+        await page.goto(url, wait_until="domcontentloaded")
+        await page.wait_for_timeout(4000)
+        await _guard(page)
+        if click_text:
+            await _locator(page, {"text": click_text}).click(timeout=10000)
+            await page.wait_for_timeout(2500)
+        info = await page.evaluate("""() => {
+          const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+          const txt = e => (e.innerText || e.value || e.getAttribute('aria-label') || '').trim().slice(0, 60);
+          return {
+            url: location.pathname,
+            buttons: [...document.querySelectorAll('button,[role=button],a[href*="submit"]')].filter(vis).map(txt).filter(Boolean).slice(0, 60),
+            inputs: [...document.querySelectorAll('input,textarea,select')].filter(vis).map(e => ({tag: e.tagName, type: e.type,
+                     name: e.name, placeholder: e.placeholder, label: e.getAttribute('aria-label') || ''})).slice(0, 30),
+            dialogs: [...document.querySelectorAll('[role=dialog]')].filter(vis).map(e => e.innerText.slice(0, 400)),
+          };
+        }""")
+        info["logged_in"] = await is_logged_in(ctx)
+        return info
+    finally:
+        await ctx.close()
+        await pw.stop()
+
+
+async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str = "",
+                 steps: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    if not host_allowed(campaign_url):
+        raise CRError("La campaña no es de Content Rewards")
+    ctx_vars = {"campaign_url": campaign_url, "post_url": post_url, "caption": caption}
+    pw, ctx = await _launch(data_dir, headless=True)
+    try:
+        if not await is_logged_in(ctx):
+            raise CRAuthError("No hay sesión de Content Rewards; inicia sesión en el enviador")
+        page = await ctx.new_page()
+        for step in steps or load_steps(data_dir):
+            action = step["action"]
+            if action == "goto":
+                url = render(step["url"], ctx_vars)
+                if not host_allowed(url):
+                    raise CRError("Paso con URL fuera de Content Rewards/Whop")
+                await page.goto(url, wait_until="domcontentloaded")
+                await page.wait_for_timeout(2500)
+            elif action == "click":
+                await _locator(page, step).click(timeout=15000)
+                await page.wait_for_timeout(1500)
+            elif action == "fill":
+                await _locator(page, step).fill(render(step["value"], ctx_vars), timeout=15000)
+            elif action == "expect_text":
+                await page.wait_for_timeout(2500)
+                body = (await page.inner_text("body")).lower()
+                if not any(t.lower() in body for t in step["any"]):
+                    raise CRError("No apareció la confirmación del envío; revisa el formulario")
+            await _guard(page)
+        return {"ok": True, "final_path": urlparse(page.url).path}
+    finally:
+        await ctx.close()
+        await pw.stop()
+
+
+def make_cr_handler(state, notify=None):
+    """Trabajo 'cr_submit': envía a Content Rewards el post recién publicado."""
+    from ..audit import record
+    from ..jobs.worker import PermanentError
+    from ..storage.models import Campaign, Publication
+
+    async def handle(payload: dict[str, Any]) -> dict[str, Any]:
+        pid = int(payload["publication_id"])
+        with state.sessions() as db:
+            pub = db.get(Publication, pid)
+            camp = db.get(Campaign, pub.campaign_id) if pub and pub.campaign_id else None
+        if pub is None or camp is None or camp.source != "contentrewards":
+            return {"skipped": "sin campaña de Content Rewards"}
+        if not camp.joined:
+            return {"skipped": "no estás unido a esa campaña"}
+        if not pub.url:
+            raise PermanentError("La publicación no tiene enlace")
+        if pub.status == "simulated" or state.settings.dry_run:
+            with state.sessions.begin() as db:
+                db.get(Publication, pid).cr_status = "ensayo"
+                record(db, "worker", "cr.simulated", publication_id=pid, campaign=camp.name)
+            return {"simulated": True}
+        if not within_window(pub.published_at or pub.created_at):
+            with state.sessions.begin() as db:
+                db.get(Publication, pid).cr_status = "tarde"
+                record(db, "worker", "cr.too_late", publication_id=pid)
+            raise PermanentError("Pasaron más de 30 minutos desde la publicación")
+        campaign_url = camp.url or f"https://contentrewards.com/c/campaigns/{camp.external_id}"
+        try:
+            out = await submit(state.settings.data_dir, campaign_url, pub.url, pub.description or "")
+        except (CRAuthError, CRCaptchaError) as exc:
+            with state.sessions.begin() as db:
+                db.get(Publication, pid).cr_status = "detenido"
+                record(db, "worker", "cr.stopped", publication_id=pid, reason=str(exc))
+            if notify:
+                await notify(f"⛔ Enviador de Content Rewards detenido: {exc}")
+            raise PermanentError(str(exc)) from exc
+        with state.sessions.begin() as db:
+            db.get(Publication, pid).cr_status = "enviado"
+            record(db, "worker", "cr.submitted", publication_id=pid, campaign=camp.name)
+        return out
+
+    return handle

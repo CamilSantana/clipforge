@@ -156,6 +156,11 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
     state.worker.register("campaigns_sync", campaigns_sync)
     state.worker.register("trends_scan", trends_scan)
 
+    # --- Enviador de Content Rewards ---
+    from ..campaigns import cr_submitter as _cr
+
+    state.worker.register("cr_submit", _cr.make_cr_handler(state, notifier.send))
+
     async def backup_job(_: dict) -> dict:
         with state.sessions() as db:
             key = get_secret(db, state.vault, "app:backup", "key")
@@ -243,6 +248,40 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
     @app.get("/api/health")
     def health() -> dict:
         return {"ok": True}
+
+    cr_login_task: dict[str, asyncio.Task] = {}
+
+    @app.post("/api/cr/login")
+    async def cr_login(device: AdminDep) -> dict:
+        """Abre en esta máquina la ventana del enviador para iniciar sesión (10 min)."""
+        running = cr_login_task.get("t")
+        if running and not running.done():
+            return {"started": False, "detail": "La ventana ya está abierta"}
+
+        async def run() -> None:
+            ok = await _cr.login_window(settings.data_dir)
+            with state.sessions.begin() as db:
+                record(db, device.name, "cr.login", ok=ok)
+        cr_login_task["t"] = asyncio.create_task(run())
+        return {"started": True}
+
+    @app.get("/api/cr/status")
+    async def cr_status(_: AdminDep) -> dict:
+        task = cr_login_task.get("t")
+        return {"login_window_open": bool(task and not task.done()),
+                "profile": _cr.profile_dir(settings.data_dir).exists(),
+                "steps_custom": _cr.steps_path(settings.data_dir).exists()}
+
+    class CRExploreIn(BaseModel):
+        url: str = Field(max_length=500)
+        click_text: str | None = Field(default=None, max_length=60)
+
+    @app.post("/api/cr/explore")
+    async def cr_explore(body: CRExploreIn, _: AdminDep) -> dict:
+        try:
+            return await _cr.explore(settings.data_dir, body.url, body.click_text)
+        except _cr.CRError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
     @app.get("/api/overview")
     def overview(st: StateDep, device: ViewerDep) -> dict:
