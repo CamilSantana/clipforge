@@ -426,6 +426,15 @@ async def read_full_briefs(state: AppState, ai, notify=None, reader=None) -> dic
         text = (page.get("text") or "").strip()
         if not text:
             continue
+        from .contentrewards import classify
+        if classify(name, text) != "clipping":
+            # El brief completo revela que no es clipping (contenido propio/promoción): fuera, como acordado.
+            with state.sessions.begin() as db:
+                db.get(Campaign, cid).status = "excluded"
+                record(db, "worker", "campaign.excluded_full_brief", campaign_id=cid)
+            if notify is not None:
+                await notify(f"«{name}» no es de clipping (pide crear contenido propio): ClipForge no la trabajará.")
+            continue
         links = "\n".join(page.get("links") or [])
         brief = f"{text}\n\nEnlaces:\n{links}" if links else text
         await upsert_campaign(state, "contentrewards", {"external_id": ext, "name": name, "brief": brief}, ai, notify)

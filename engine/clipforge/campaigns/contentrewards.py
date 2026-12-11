@@ -95,12 +95,12 @@ _MATERIAL = re.compile(
     r"highlight|\bstreams?\b|\bstreamer|\bvods?\b|podcast|episode|\bep\.? ?\d|footage|trailer|interview|"
     r"entrevista|gameplay|repositor|approved (?:clips|folder|content|footage)|content folder|official (?:content|folder|clips)|"
     r"best moments|mejores momentos|stand-?up|live performance|\bclip (?:the|his|her|their|my|our|any|from|official)\b|"
-    r"\bclips? of\b|\bclippe|clippea|clipping (?:campaign|army)|\bclip my\b|their videos|his videos|her videos", re.I)
+    r"\bclips? of\b|clippea|clipping (?:campaign|army)|\bclip my\b|their videos|his videos|her videos", re.I)
 _UGC_SIGNS = re.compile(
     r"\bugc\b|slideshow|carrusel|carousel|original (?:short-form )?(?:videos?|content)|film yourself|faceless|"
     r"per video|create (?:short-form |short |new |\w+ themed )?(?:videos|content)|make (?:original|short-form|short) |"
     r"make (?:your own )?(?:videos|content)|showcas|get creative|in action|"
-    r"send (?:gamers|viewers|people) to|use code|download the app|\bour app\b|\bapp that\b|reposting", re.I)
+    r"send (?:gamers|viewers|people) to|show people|end card|proven formats?|create your own ai|use code|download the app|\bour app\b|\bapp that\b|reposting", re.I)
 
 
 def classify(title: str, description: str = "") -> str:

@@ -320,3 +320,12 @@ def test_classify_clipping_vs_ugc():
     assert classify("Mumford & Sons Live Performance", "Clip the live performance from the approved folder.") == "clipping"
     assert classify("$$8,000 Expedia x IShowSpeed Campaign", "Content must be from IShowSpeed's Stream 11.6.26.") == "clipping"
     assert classify("Overwatch Season 6", "Clip the official Hudson hero trailer.") == "clipping"
+
+
+def test_classify_promo_with_formats_is_ugc():
+    from clipforge.campaigns.contentrewards import classify
+    desc = ("Ride the GTA 6 Lucia hype. Make short videos about Lucia and show people they can create their own AI "
+            "girl like her. 5 proven formats, AI Lucia clips and end card provided. Gaming fans, editors and "
+            "clippers are a perfect fit")
+    assert classify("Turning GTA Characters Into Cash", desc) == "ugc"
+    assert classify("Foltyn GTA 6 (YouTube)", "Clip any Foltyn GTA 6 video and get paid!") == "clipping"

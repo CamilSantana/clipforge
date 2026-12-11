@@ -117,3 +117,26 @@ def test_detect_joined_creates_unlisted_campaign(state):
     with state.sessions() as db:
         c = db.query(Campaign).one()
         assert (c.external_id, c.joined, c.status, c.cpm) == (ext, True, "active", {"youtube": 1.5})
+
+
+def test_full_brief_reveals_ugc_excludes(state):
+    import asyncio
+
+    from clipforge.campaigns.sync import read_full_briefs
+    with state.sessions.begin() as db:
+        db.add(Campaign(source="contentrewards", external_id="g", name="Turning GTA Characters Into Cash",
+                        status="active", joined=True))
+
+    async def reader(d, url):
+        return {"text": "Make short videos about Lucia. 5 proven formats and end card provided.", "links": [],
+                "joined": True}
+
+    sent = []
+
+    async def notify(t):
+        sent.append(t)
+
+    assert asyncio.run(read_full_briefs(state, None, notify, reader=reader)) == {"read": 0}
+    with state.sessions() as db:
+        assert db.query(Campaign).one().status == "excluded"
+    assert sent
