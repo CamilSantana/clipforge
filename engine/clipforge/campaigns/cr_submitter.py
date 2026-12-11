@@ -148,10 +148,37 @@ async def login_window(data_dir: Path, wait_minutes: int = 10) -> bool:
         await pw.stop()
 
 
+SESSION_COOKIES = ("__host-cr-session", "__host-cr-access-token")
+
+
 async def is_logged_in(ctx) -> bool:
-    cookies = await ctx.cookies(["https://whop.com", "https://contentrewards.com"])
-    return any(c["name"].lower().startswith(("whop-core.access", "whop_session", "__session", "whop-core"))
-               for c in cookies)
+    cookies = await ctx.cookies(["https://contentrewards.com"])
+    return any(c["name"].lower() in SESSION_COOKIES for c in cookies)
+
+
+UUID_RE = re.compile(r"/c/campaigns/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
+
+
+async def joined_campaigns(data_dir: Path) -> set[str]:
+    """Campañas a las que estás unido (página 'Mis campañas' de Content Rewards)."""
+    pw, ctx = await _launch(data_dir, headless=True)
+    try:
+        if not await is_logged_in(ctx):
+            raise CRAuthError("No hay sesión de Content Rewards; inicia sesión en el enviador")
+        page = await ctx.new_page()
+        await page.goto("https://contentrewards.com/c/campaigns", wait_until="domcontentloaded")
+        await page.wait_for_timeout(5000)
+        await _guard(page)
+        hrefs = await page.eval_on_selector_all("main a[href*='/c/campaigns/'], a[href*='/c/campaigns/']",
+                                                "els => els.map(e => e.getAttribute('href'))")
+        # La barra lateral también enlaza campañas: si existe <main>, solo cuenta lo de dentro.
+        main_hrefs = await page.eval_on_selector_all("main a[href*='/c/campaigns/']",
+                                                     "els => els.map(e => e.getAttribute('href'))")
+        source = main_hrefs or hrefs
+        return {m.group(1) for h in source if h and (m := UUID_RE.search(h))}
+    finally:
+        await ctx.close()
+        await pw.stop()
 
 
 async def explore(data_dir: Path, url: str, click_text: str | None = None) -> dict[str, Any]:

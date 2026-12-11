@@ -277,6 +277,23 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
                 "profile": _cr.profile_dir(settings.data_dir).exists(),
                 "steps_custom": _cr.steps_path(settings.data_dir).exists()}
 
+    @app.post("/api/cr/sync-joined")
+    async def cr_sync_joined(device: AdminDep) -> dict:
+        """Marca como unidas las campañas de Content Rewards que aparecen en 'Mis campañas'."""
+        try:
+            ids = await _cr.joined_campaigns(settings.data_dir)
+        except _cr.CRError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        from ..storage.models import Campaign as _Campaign
+        changed = []
+        with state.sessions.begin() as db:
+            for c in db.scalars(select(_Campaign).where(_Campaign.source == "contentrewards")):
+                if c.external_id in ids and not c.joined:
+                    c.joined = True
+                    changed.append(c.name)
+            record(db, device.name, "cr.joined_synced", found=len(ids), newly_joined=len(changed))
+        return {"found": len(ids), "newly_joined": changed}
+
     @app.post("/api/cr/explore")
     async def cr_explore(body: CRExploreIn, _: AdminDep) -> dict:
         try:
