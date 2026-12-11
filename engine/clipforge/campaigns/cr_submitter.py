@@ -249,8 +249,24 @@ async def my_campaigns_text(data_dir: Path) -> dict[str, Any]:
           return {text: root.innerText.slice(0, 40000),
                   hrefs: [...root.querySelectorAll("a[href*='/c/campaigns/']")].map(a => a.getAttribute('href'))};
         }""")
-        ids = sorted({m.group(1) for h in data["hrefs"] if h and (m := UUID_RE.search(h))})
-        return {"text": data["text"], "ids": ids}
+        ids = {m.group(1) for h in data["hrefs"] if h and (m := UUID_RE.search(h))}
+        if not ids:
+            # "Ver campaña" es un botón sin enlace: se pulsa (solo navega), se apunta la URL y se vuelve atrás.
+            name = re.compile(r"^\s*(ver campa[nñ]a|view campaign)\s*$", re.I)
+            for i in range(min(await page.get_by_text(name).count(), 20)):
+                try:
+                    await page.get_by_text(name).nth(i).click(timeout=8000)
+                    await page.wait_for_timeout(2500)
+                    if m := UUID_RE.search(page.url):
+                        ids.add(m.group(1))
+                    await page.go_back(wait_until="domcontentloaded")
+                    await page.wait_for_timeout(3500)
+                    await _guard(page)
+                except CRError:
+                    raise
+                except Exception:  # noqa: BLE001 - un botón que no responde no impide leer el resto
+                    continue
+        return {"text": data["text"], "ids": sorted(ids)}
     finally:
         await _close(pw, ctx)
 

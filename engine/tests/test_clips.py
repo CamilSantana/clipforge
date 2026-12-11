@@ -227,3 +227,12 @@ def test_strip_think_removes_hidden_reasoning():
     from clipforge.clips.llm import _strip_think
     assert _strip_think('<think>hmm</think>\n{"a": 1}') == '{"a": 1}'
     assert _strip_think(' {"a": 1} ') == '{"a": 1}'
+
+
+def test_document_detected_as_not_video(tmp_path):
+    from clipforge.clips.pipeline import _is_document
+    pdf = tmp_path / "guidelines.mp4"
+    pdf.write_bytes(b"%PDF-1.7\n...")
+    vid = tmp_path / "v.mp4"
+    vid.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    assert _is_document(pdf) and not _is_document(vid)

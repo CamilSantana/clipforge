@@ -58,6 +58,16 @@ RENDER_TOP = 5        # clips que se renderizan por video (el resto queda como c
 MAX_FIXES = 2
 
 
+def _is_document(path: Path) -> bool:
+    """PDF, HTML, Office/zip o texto: no es un video aunque se haya guardado como .mp4."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(512).lstrip()
+    except OSError:
+        return False
+    return head.startswith((b"%PDF", b"<!DOCTYPE", b"<!doctype", b"<html", b"<HTML", b"PK\x03\x04", b"{\\rtf"))
+
+
 def _update_source(state: AppState, sid: int, **fields: Any) -> None:
     with state.sessions.begin() as db:
         src = db.get(SourceVideo, sid)
@@ -121,6 +131,11 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
                     _update_source(state, sid, title=str(info["title"])[:200])
             else:
                 path = await sources.download(src.origin, dest_dir, int(s.max_source_gb * 1024**3), http=http)
+            if src.kind == "url" and _is_document(path):
+                # Material de campaña que es un documento (p. ej. las "guidelines" en PDF), no un video.
+                path.unlink(missing_ok=True)
+                _update_source(state, sid, status="document", error="Es un documento, no un video: se ignora")
+                return {"document": True}
             dur = await asyncio.to_thread(ff.duration, path)
         except (sources.SourceError, ff.FFError) as exc:
             _fail_source(sid, str(exc))
