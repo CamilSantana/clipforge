@@ -435,3 +435,34 @@ async def read_full_briefs(state: AppState, ai, notify=None, reader=None) -> dic
             record(db, "worker", "campaign.full_brief", campaign_id=cid, links=len(page.get("links") or []))
         done += 1
     return {"read": done}
+
+
+def _norm(t: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w$ ]+", " ", t.lower())).strip()
+
+
+async def detect_joined(state: AppState, page_text=None, reader=None) -> list[str]:
+    """Marca como unidas las campañas de CR que salen en 'Mis campañas' y cuya página dice "Se unió".
+    Nunca desmarca: salir de una campaña lo decide limo."""
+    from .cr_submitter import CRAuthError, CRError, my_campaigns_text, read_campaign
+    page_text = page_text or my_campaigns_text
+    reader = reader or read_campaign
+    text = _norm(await page_text(state.settings.data_dir))
+    with state.sessions() as db:
+        cands = [(c.id, c.external_id, c.name, c.url) for c in db.scalars(
+            select(Campaign).where(Campaign.source == "contentrewards", Campaign.joined.is_(False),
+                                   Campaign.status == "active")) if _norm(c.name) and _norm(c.name) in text]
+    joined = []
+    for cid, ext, name, url in cands[:15]:
+        try:
+            page = await reader(state.settings.data_dir, url or f"https://contentrewards.com/c/campaigns/{ext}")
+        except CRAuthError:
+            raise
+        except CRError:
+            continue
+        if page.get("joined"):
+            with state.sessions.begin() as db:
+                db.get(Campaign, cid).joined = True
+                record(db, "worker", "cr.joined_detected", campaign_id=cid)
+            joined.append(name)
+    return joined

@@ -178,10 +178,15 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
 
     state.worker.register("sources_scan", sources_scan)
 
+    from ..campaigns.sync import detect_joined as _detect_joined
     from ..campaigns.sync import read_full_briefs as _read_full
 
     async def cr_briefs(_: dict) -> dict:
+        newly = await _detect_joined(state)  # te uniste en CR: ClipForge lo nota sola
+        if newly:
+            await notifier.send("Nuevas campañas unidas detectadas: " + ", ".join(newly))
         res = await _read_full(state, ai, notifier.send)
+        res["newly_joined"] = newly
         if res["read"]:
             state.queue.enqueue("sources_scan", {}, resource="net", max_attempts=2, priority=120)
         return res
@@ -209,7 +214,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
             if now - last_sync >= 1800 and "campaigns_sync" not in pending_kinds:
                 state.queue.enqueue("campaigns_sync", {}, resource="net", max_attempts=3)
                 last_sync = now
-            if now - last_full >= 10800 and "cr_briefs" not in pending_kinds:
+            if now - last_full >= 3600 and "cr_briefs" not in pending_kinds:
                 state.queue.enqueue("cr_briefs", {}, resource="net", max_attempts=2, priority=110)
                 last_full = now
             if now - last_scan >= 3600 and "sources_scan" not in pending_kinds:
@@ -310,6 +315,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
         """Marca como unidas las campañas de Content Rewards que aparecen en 'Mis campañas'."""
         try:
             ids = await _cr.joined_campaigns(settings.data_dir)
+            detected = await _detect_joined(state)
         except _cr.CRError as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
         from ..storage.models import Campaign as _Campaign
@@ -321,7 +327,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
                     changed.append(c.name)
             record(db, device.name, "cr.joined_synced", found=len(ids), newly_joined=len(changed))
         state.queue.enqueue("cr_briefs", {}, resource="net", max_attempts=2, priority=60)
-        return {"found": len(ids), "newly_joined": changed}
+        return {"found": len(ids), "newly_joined": changed + detected}
 
     @app.post("/api/cr/consent")
     def cr_consent(body: CRConsentIn, device: AdminDep) -> dict:

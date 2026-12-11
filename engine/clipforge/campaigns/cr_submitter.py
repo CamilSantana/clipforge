@@ -188,6 +188,22 @@ async def joined_campaigns(data_dir: Path) -> set[str]:
         await pw.stop()
 
 
+async def my_campaigns_text(data_dir: Path) -> str:
+    """Texto de 'Mis campañas' (solo lectura) para saber a qué campañas te uniste."""
+    pw, ctx = await _launch(data_dir, headless=True)
+    try:
+        if not await is_logged_in(ctx):
+            raise CRAuthError("No hay sesión de Content Rewards; inicia sesión en el enviador")
+        page = await ctx.new_page()
+        await page.goto("https://contentrewards.com/c/campaigns", wait_until="domcontentloaded")
+        await page.wait_for_timeout(6000)
+        await _guard(page)
+        return await page.evaluate("() => (document.querySelector('main') || document.body).innerText.slice(0, 40000)")
+    finally:
+        await ctx.close()
+        await pw.stop()
+
+
 TAB_WORDS = r"^\s*(recursos|resources|requisitos|requirements|brief|detalles|details|reglas|rules|guidelines|materiales|assets)\s*$"
 
 
@@ -231,7 +247,9 @@ async def read_campaign(data_dir: Path, url: str) -> dict[str, Any]:
                 raise
             except Exception:  # noqa: BLE001 - una pestaña que no responde no impide leer el resto
                 continue
-        return {"text": "\n\n".join(texts)[:30000], "links": sorted(links)[:200]}
+        full = "\n\n".join(texts)[:30000]
+        return {"text": full, "links": sorted(links)[:200],
+                "joined": bool(re.search(r"\bse uni[oó]\b|\bjoined\b|\bunido\b", full, re.I))}
     finally:
         await ctx.close()
         await pw.stop()

@@ -70,3 +70,22 @@ def test_full_brief_read_and_material_scan(state):
     assert res["added"] == 1
     with state.sessions() as db:
         assert db.query(SourceVideo).one().kind == "url"
+
+
+def test_detect_joined_from_my_campaigns(state):
+    import asyncio
+
+    from clipforge.campaigns.sync import detect_joined
+    with state.sessions.begin() as db:
+        db.add(Campaign(source="contentrewards", external_id="a", name="BOXABL", status="active", joined=False))
+        db.add(Campaign(source="contentrewards", external_id="b", name="Tom Segura Clips", status="active", joined=False))
+
+    async def page_text(d):
+        return "Mis campañas\nBOXABL\n$3 CPM\nTom Segura Clips"
+
+    async def reader(d, url):
+        return {"text": "", "links": [], "joined": url.endswith("/a")}
+
+    assert asyncio.run(detect_joined(state, page_text=page_text, reader=reader)) == ["BOXABL"]
+    with state.sessions() as db:
+        assert {c.external_id: c.joined for c in db.query(Campaign)} == {"a": True, "b": False}
