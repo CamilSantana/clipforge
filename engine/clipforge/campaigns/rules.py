@@ -221,6 +221,7 @@ def sanitize(r: Rules) -> Rules:
     r.required_hashtags = [h if h.startswith("#") else f"#{h}" for h in short(r.required_hashtags, 15, 40)]
     r.required_hashtags = [h for h in r.required_hashtags if re.fullmatch(r"#[\w\dáéíóúñü_]{2,40}", h)]
     r.required_mentions = [m if m.startswith("@") else f"@{m}" for m in short(r.required_mentions, 10, 31)]
+    r.required_mentions = [m for m in r.required_mentions if re.fullmatch(r"@[\w.]{2,30}", m)]
     r.title_must_include = short(r.title_must_include, 3, 100)
     r.forbidden = short(r.forbidden, 10, 80)
     r.notes = short(r.notes, 10, 300)

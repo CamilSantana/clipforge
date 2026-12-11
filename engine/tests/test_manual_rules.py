@@ -140,3 +140,62 @@ def test_full_brief_reveals_ugc_excludes(state):
     with state.sessions() as db:
         assert db.query(Campaign).one().status == "excluded"
     assert sent
+
+
+def test_drive_subfolders_and_google_doc_links():
+    import asyncio
+
+    import httpx
+
+    import clipforge.campaigns.material as mm
+    mm.check_public_host = lambda h: None
+    pages = {
+        "ROOT000000": '<a href="https://drive.google.com/drive/folders/SUB0000000"><div class="flip-entry-title">Footage</div></a>',
+        "SUB0000000": '<a href="https://drive.google.com/file/d/VID1111111/view?usp=x"><div class="flip-entry-title">show.mp4</div></a>'
+                      '<a href="https://drive.google.com/file/d/IMG2222222/view"><div class="flip-entry-title">logo.png</div></a>',
+    }
+
+    def api(req):
+        if "embeddedfolderview" in req.url.path:
+            return httpx.Response(200, text=pages.get(req.url.params["id"], ""))
+        if "/export" in req.url.path:
+            return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+                '<html><style>p{}</style><p>Footage: Approved folder only <a href="https://www.google.com/url?q='
+                'https://drive.google.com/drive/folders/ROOT000000&amp;sa=D">HERE</a></p><p>#cmas</p></html>'))
+        return httpx.Response(404)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(api))
+    assert asyncio.run(mm.drive_folder_videos("ROOT000000", http=http)) == [
+        "https://drive.google.com/file/d/VID1111111/view"]
+    doc = asyncio.run(mm.google_doc("D" * 30, http=http))
+    assert "Approved folder only" in doc["text"] and "p{}" not in doc["text"]
+    assert doc["links"] == ["https://drive.google.com/drive/folders/ROOT000000"]
+
+
+def test_analytics_and_tier1_are_manual_and_bad_mentions_dropped():
+    from clipforge.campaigns.manual import manual_rules
+    from clipforge.campaigns.rules import Rules, sanitize
+    tasks = manual_rules({"source_channels": ["x"]}, "Audience: Tier 1 majority. Submit video analytics after 1,500 views.")
+    assert any("analíticas" in t for t in tasks) and any("público" in t for t in tasks)
+    r = sanitize(Rules(required_mentions=["@The Clip Ship", "@clipship"]))
+    assert r.required_mentions == ["@clipship"]
+
+
+def test_full_brief_drops_site_header_and_reads_doc(state):
+    import asyncio
+
+    from clipforge.campaigns.sync import read_full_briefs
+    with state.sessions.begin() as db:
+        db.add(Campaign(source="contentrewards", external_id="m", name="Mumford Live", joined=True, status="active"))
+
+    async def reader(d, url):
+        return {"text": "Todas las campañasEnviar clipfenrirbrainxThe Clip ShipMumford Live Clip the live performance.",
+                "links": ["https://docs.google.com/document/d/" + "A" * 30 + "/edit"], "joined": True}
+
+    async def doc_reader(did):
+        return {"text": "Footage: approved folder", "links": ["https://drive.google.com/drive/folders/FOLDER12345"]}
+
+    assert asyncio.run(read_full_briefs(state, None, reader=reader, doc_reader=doc_reader))["read"] == 1
+    with state.sessions() as db:
+        b = db.query(Campaign).one().brief_text
+    assert "fenrirbrainx" not in b and "Footage: approved folder" in b and "FOLDER12345" in b

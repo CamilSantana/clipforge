@@ -24,10 +24,14 @@ CHECKS: list[tuple[str, str]] = [
     (r"\bshield\b|screen ?record|grabaci[oó]n de pantalla",
      "Grabación de pantalla o verificación (Shield) desde tu móvil."),
     (r"(?:us|uk|usa|united states|american|au)[ /+,&a-z]{0,12}(?:audience|viewers)|audience (?:must be|from)|"
-     r"only (?:us|uk|usa)\b|(?:us|uk)\s*\+\s*(?:uk|us)",
+     r"only (?:us|uk|usa)\b|(?:us|uk)\s*\+\s*(?:uk|us)|tier ?1 (?:majority|audience|only)",
      "Confirmar que tus cuentas tienen el público del país que pide (EE. UU./Reino Unido…)."),
     (r"google sheet|tracker sheet|spreadsheet|notion|typeform|google form|form to submit|fill (?:out|in) (?:the|this) form",
      "Rellenar el formulario u hoja externa que pide la campaña."),
+    (r"submit (?:your )?(?:video )?(?:analytics|insights)|(?:analytics|insights) screenshot|screenshot of (?:your )?(?:analytics|insights)",
+     "Mandar en Content Rewards la captura de analíticas del video cuando la campaña la pida (p. ej. al pasar 1.500 vistas)."),
+    (r"(?:music|theme)(?: (?:or|and|&) (?:music|theme))? pages? only|post from your (?:music|theme)",
+     "Publicar solo desde cuentas de música o temáticas, como pide la campaña: confirma que tus canales sirven."),
     (r"carousel|carrusel|slideshow", "Formato carrusel/slideshow: ClipForge solo hace videos."),
 ]
 

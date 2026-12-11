@@ -406,10 +406,12 @@ async def sync_contentrewards(state: AppState, ai, notify=None, fetch=None) -> d
     return {"campaigns": seen, "briefs_changed": changed, "at": datetime.now(UTC).isoformat()}
 
 
-async def read_full_briefs(state: AppState, ai, notify=None, reader=None) -> dict:
+async def read_full_briefs(state: AppState, ai, notify=None, reader=None, doc_reader=None) -> dict:
     """Brief completo y recursos (con tu sesión, solo lectura) de las campañas de CR a las que estás unido."""
     from .cr_submitter import read_campaign
+    from .material import google_doc
     reader = reader or read_campaign
+    doc_reader = doc_reader or google_doc
     with state.sessions() as db:
         camps = [(c.id, c.external_id, c.name, c.url, c.brief_text or "") for c in db.scalars(
             select(Campaign).where(Campaign.source == "contentrewards", Campaign.joined.is_(True),
@@ -426,6 +428,18 @@ async def read_full_briefs(state: AppState, ai, notify=None, reader=None) -> dic
         text = (page.get("text") or "").strip()
         if not text:
             continue
+        i = text.find(name)
+        if 0 < i < 300:  # quita la cabecera de la web (botones y TU usuario), que no es parte del brief
+            text = text[i:]
+        from . import material
+        for did in material.doc_ids("\n".join(page.get("links") or []) + "\n" + text):
+            try:
+                doc = await doc_reader(did)
+            except Exception:  # noqa: BLE001 - un documento privado o caído no impide el resto
+                continue
+            if doc.get("text"):
+                text += "\n\nDocumento de la campaña:\n" + str(doc["text"])
+                page["links"] = list(dict.fromkeys(list(page.get("links") or []) + list(doc.get("links") or [])))
         from .contentrewards import classify
         if classify(name, text) != "clipping":
             # El brief completo revela que no es clipping (contenido propio/promoción): fuera, como acordado.
