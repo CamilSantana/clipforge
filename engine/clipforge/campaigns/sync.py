@@ -179,12 +179,33 @@ def find_tool(tools: list[dict], include: str, exclude: str = r"$^") -> str | No
 
 # ---------- reglas del brief ----------
 
+_INSTRUCTION = re.compile(r"(must|required?|include|add|put|caption|descripti|bio|obligatori|debe|incluy|pon(er|ga)|agreg|añad)", re.I)
+
+
+def _is_instructed(phrase: str, brief: str) -> bool:
+    """La IA solo puede proponer un texto obligatorio si el brief lo pide de verdad:
+    la frase aparece entre comillas o justo después de una instrucción ("must include…")."""
+    low, p = brief.lower(), phrase.lower().strip()
+    if not p:
+        return False
+    for m in re.finditer(re.escape(p), low):
+        before = brief[max(0, m.start() - 1):m.start()]
+        if before in "\"“'«":
+            return True
+        if _INSTRUCTION.search(brief[max(0, m.start() - 80):m.start()]):
+            return True
+    return False
+
+
 async def read_rules(brief: str, ai) -> Rules:
     rules = parse_brief(brief)
     if ai is not None and brief.strip() and await ai.available(ai.text_model):
         data = await ai.extract_brief(brief, BRIEF_SCHEMA)
         if data:
-            rules = rules.merge(sanitize(Rules.from_dict(data)))
+            proposed = sanitize(Rules.from_dict(data))
+            proposed.required_text = [t for t in proposed.required_text if _is_instructed(t, brief)]
+            proposed.title_must_include = [t for t in proposed.title_must_include if _is_instructed(t, brief)]
+            rules = rules.merge(proposed)
     return sanitize(rules)
 
 
