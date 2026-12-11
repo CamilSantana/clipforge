@@ -87,6 +87,17 @@ def load_steps(data_dir: Path) -> list[dict[str, Any]]:
     return DEFAULT_STEPS
 
 
+SUBMISSIONS_URL = "https://contentrewards.com/c/submissions"
+
+
+def post_key(post_url: str) -> str | None:
+    """Id corto del post para buscarlo en la lista de envíos (YouTube, Instagram, TikTok)."""
+    m = (re.search(r"(?:shorts/|watch\?v=|youtu\.be/)([\w-]{11})", post_url)
+         or re.search(r"instagram\.com/(?:reel|p)/([\w-]+)", post_url)
+         or re.search(r"tiktok\.com/.+/video/(\d+)", post_url))
+    return m.group(1) if m else None
+
+
 def render(value: str, ctx: dict[str, str]) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: ctx.get(m.group(1), m.group(0)), value)
 
@@ -438,7 +449,28 @@ async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str 
                 if not any(t.lower() in body for t in step["any"]):
                     raise CRError("No apareció la confirmación del envío; revisa el formulario")
             await _guard(page)
-        return {"ok": True, "final_path": urlparse(page.url).path}
+        # Lo que dijo el formulario al final (p. ej. "esta cuenta no está vinculada").
+        dialog_text = ""
+        try:
+            dlg = page.locator("[role=dialog]")
+            if await dlg.count():
+                dialog_text = re.sub(r"\s+", " ", await dlg.first.inner_text(timeout=3000))[:300]
+        except Exception:  # noqa: BLE001
+            pass
+        # Prueba de verdad: el post tiene que aparecer en "Tus envíos". El texto de la página no basta.
+        key = post_key(post_url)
+        if key:
+            found = False
+            for _ in range(3):
+                await page.goto(SUBMISSIONS_URL, wait_until="domcontentloaded")
+                await page.wait_for_timeout(4000)
+                if key in await page.content():
+                    found = True
+                    break
+            if not found:
+                raise CRError("Content Rewards no muestra el envío en 'Tus envíos'"
+                              + (f". El formulario decía: {dialog_text}" if dialog_text else ""))
+        return {"ok": True, "final_path": urlparse(page.url).path, "dialog": dialog_text}
     finally:
         await _close(pw, ctx)
 
