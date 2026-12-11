@@ -89,3 +89,31 @@ def test_detect_joined_from_my_campaigns(state):
     assert asyncio.run(detect_joined(state, page_text=page_text, reader=reader)) == ["BOXABL"]
     with state.sessions() as db:
         assert {c.external_id: c.joined for c in db.query(Campaign)} == {"a": True, "b": False}
+
+
+def test_page_joined_with_glued_text():
+    from clipforge.campaigns.cr_submitter import page_joined, page_platforms
+    assert page_joined("Asset links in the guidelines.Mostrar másSe unióLanzada hace 1 semanaEnviar clip")
+    assert not page_joined("Todas las campañasUnirse a la campañafenrirbrainx Aceptando clips")
+    assert page_platforms("CPMEnviar clipTikTokPor cada 1K visualizaciones$2,00Pago mínimo"
+                          "InstagramPor cada 1K visualizaciones$1,50Pago") == {"tiktok": 2.0, "instagram": 1.5}
+
+
+def test_detect_joined_creates_unlisted_campaign(state):
+    import asyncio
+
+    from clipforge.campaigns.sync import detect_joined
+    ext = "11111111-2222-3333-4444-555555555555"
+
+    async def page_text(d):
+        return {"text": "Se unió\nTurning GTA Characters Into Cash", "ids": [ext]}
+
+    async def reader(d, url):
+        return {"text": "Clip GTA gameplay from my channel. YouTubePor cada 1K visualizaciones$1,50",
+                "links": [], "joined": True, "title": "Turning GTA Characters Into Cash"}
+
+    assert asyncio.run(detect_joined(state, page_text=page_text, reader=reader)) == [
+        "Turning GTA Characters Into Cash"]
+    with state.sessions() as db:
+        c = db.query(Campaign).one()
+        assert (c.external_id, c.joined, c.status, c.cpm) == (ext, True, "active", {"youtube": 1.5})

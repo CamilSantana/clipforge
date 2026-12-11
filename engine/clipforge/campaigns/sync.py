@@ -443,19 +443,25 @@ def _norm(t: str) -> str:
 
 async def detect_joined(state: AppState, page_text=None, reader=None) -> list[str]:
     """Marca como unidas las campañas de CR que salen en 'Mis campañas' y cuya página dice "Se unió".
+    Si una campaña unida no está en el radar (CR no la lista), la crea leyendo su página.
     Nunca desmarca: salir de una campaña lo decide limo."""
-    from .cr_submitter import CRAuthError, CRError, my_campaigns_text, read_campaign
+    from .contentrewards import CAMPAIGN_URL, classify
+    from .cr_submitter import CRAuthError, CRError, my_campaigns_text, page_platforms, read_campaign
     page_text = page_text or my_campaigns_text
     reader = reader or read_campaign
-    text = _norm(await page_text(state.settings.data_dir))
+    got = await page_text(state.settings.data_dir)
+    raw, ids = (got.get("text", ""), set(got.get("ids") or [])) if isinstance(got, dict) else (got, set())
+    text = _norm(raw)
     with state.sessions() as db:
+        known = {c.external_id for c in db.scalars(select(Campaign).where(Campaign.source == "contentrewards"))}
         cands = [(c.id, c.external_id, c.name, c.url) for c in db.scalars(
             select(Campaign).where(Campaign.source == "contentrewards", Campaign.joined.is_(False),
-                                   Campaign.status == "active")) if _norm(c.name) and _norm(c.name) in text]
+                                   Campaign.status == "active"))
+            if c.external_id in ids or (_norm(c.name) and _norm(c.name) in text)]
     joined = []
     for cid, ext, name, url in cands[:15]:
         try:
-            page = await reader(state.settings.data_dir, url or f"https://contentrewards.com/c/campaigns/{ext}")
+            page = await reader(state.settings.data_dir, url or CAMPAIGN_URL.format(id=ext))
         except CRAuthError:
             raise
         except CRError:
@@ -465,4 +471,26 @@ async def detect_joined(state: AppState, page_text=None, reader=None) -> list[st
                 db.get(Campaign, cid).joined = True
                 record(db, "worker", "cr.joined_detected", campaign_id=cid)
             joined.append(name)
+    for ext in sorted(ids - known)[:10]:
+        url = CAMPAIGN_URL.format(id=ext)
+        try:
+            page = await reader(state.settings.data_dir, url)
+        except CRAuthError:
+            raise
+        except CRError:
+            continue
+        title = (page.get("title") or "").strip()
+        if not page.get("joined") or not title:
+            continue
+        kind = classify(title, page.get("text", ""))
+        cpm = page_platforms(page.get("text", ""))
+        with state.sessions.begin() as db:
+            camp = Campaign(source="contentrewards", external_id=ext, name=title[:200], url=url,
+                            status="active" if kind == "clipping" else "excluded", joined=True,
+                            platforms=list(cpm), cpm=cpm)
+            db.add(camp)
+            db.flush()
+            record(db, "worker", "cr.joined_detected", campaign_id=camp.id, new=True, kind=kind)
+        if kind == "clipping":
+            joined.append(title)
     return joined

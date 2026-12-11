@@ -234,8 +234,8 @@ async def joined_campaigns(data_dir: Path) -> set[str]:
         await _close(pw, ctx)
 
 
-async def my_campaigns_text(data_dir: Path) -> str:
-    """Texto de 'Mis campañas' (solo lectura) para saber a qué campañas te uniste."""
+async def my_campaigns_text(data_dir: Path) -> dict[str, Any]:
+    """Texto e ids de 'Mis campañas' (solo lectura) para saber a qué campañas te uniste."""
     pw, ctx = await _launch(data_dir, headless=True)
     try:
         if not await is_logged_in(ctx):
@@ -244,9 +244,38 @@ async def my_campaigns_text(data_dir: Path) -> str:
         await page.goto("https://contentrewards.com/c/campaigns", wait_until="domcontentloaded")
         await page.wait_for_timeout(6000)
         await _guard(page)
-        return await page.evaluate("() => (document.querySelector('main') || document.body).innerText.slice(0, 40000)")
+        data = await page.evaluate("""() => {
+          const root = document.querySelector('main') || document.body;
+          return {text: root.innerText.slice(0, 40000),
+                  hrefs: [...root.querySelectorAll("a[href*='/c/campaigns/']")].map(a => a.getAttribute('href'))};
+        }""")
+        ids = sorted({m.group(1) for h in data["hrefs"] if h and (m := UUID_RE.search(h))})
+        return {"text": data["text"], "ids": ids}
     finally:
         await _close(pw, ctx)
+
+
+def page_joined(text: str) -> bool:
+    """CR pega el texto sin espacios ("Mostrar másSe unióLanzada"), así que no se usan límites de palabra.
+    Unido = dice "Se unió"/"Enviar clip" y no ofrece "Unirse a la campaña"."""
+    low = text.lower()
+    if re.search(r"unirse a la campa[nñ]a|join (the )?campaign", low):
+        return False
+    return bool(re.search(r"se uni[oó]|enviar clip|submit (a )?clip|joined", low))
+
+
+def page_platforms(text: str) -> dict[str, float]:
+    """CPM por red de la página de una campaña: "TikTokPor cada 1K visualizaciones$0,50"."""
+    out: dict[str, float] = {}
+    for m in re.finditer(r"(TikTok|Instagram|YouTube|X|Twitter)\s*(?:Por cada 1K visualizaciones|Per 1K views)\s*\$\s*([\d.,]+)",
+                         text, re.I):
+        name = m.group(1).lower().replace("twitter", "x")
+        val = m.group(2).replace(".", "").replace(",", ".") if "," in m.group(2) else m.group(2)
+        try:
+            out.setdefault(name, float(val))
+        except ValueError:
+            continue
+    return out
 
 
 TAB_WORDS = r"^\s*(recursos|resources|requisitos|requirements|brief|detalles|details|reglas|rules|guidelines|materiales|assets)\s*$"
@@ -293,8 +322,10 @@ async def read_campaign(data_dir: Path, url: str) -> dict[str, Any]:
             except Exception:  # noqa: BLE001 - una pestaña que no responde no impide leer el resto
                 continue
         full = "\n\n".join(texts)[:30000]
+        title = (await page.evaluate("() => (document.querySelector('main h1, h1') || {}).innerText || ''")
+                 or "").strip()[:200]
         return {"text": full, "links": sorted(links)[:200],
-                "joined": bool(re.search(r"\bse uni[oó]\b|\bjoined\b|\bunido\b", full, re.I))}
+                "joined": page_joined(full), "title": title}
     finally:
         await _close(pw, ctx)
 
