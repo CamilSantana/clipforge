@@ -179,18 +179,31 @@ def check(url: str, info: dict, rules: dict) -> None:
         raise SourceError("El video está fuera de las fechas que pide la campaña")
 
 
+def _js_runtime() -> dict[str, Any]:
+    """Deno para los retos de YouTube. El servicio puede arrancar con un PATH viejo: se busca también
+    donde lo deja winget."""
+    import os
+    import shutil
+    path = shutil.which("deno")
+    if not path:
+        cand = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "deno.exe"
+        path = str(cand) if cand.is_file() else None
+    return {"js_runtimes": {"deno": {"path": path}}} if path else {}
+
+
 def _ydl_opts(max_bytes: int, out: str | None = None) -> dict[str, Any]:
     opts: dict[str, Any] = {"quiet": True, "no_warnings": True, "noplaylist": True, "max_filesize": max_bytes,
                             "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b",
                             "merge_output_format": "mp4", "retries": 3, "socket_timeout": 30}
     if out:
         opts["outtmpl"] = out
+    opts.update(_js_runtime())
     return opts
 
 
 def extract(url: str, *, flat: bool = False, limit: int = 15) -> dict:
     import yt_dlp
-    opts: dict[str, Any] = {"quiet": True, "no_warnings": True, "skip_download": True}
+    opts: dict[str, Any] = {"quiet": True, "no_warnings": True, "skip_download": True, **_js_runtime()}
     if flat:
         opts.update(extract_flat="in_playlist", playlistend=limit)
     else:
