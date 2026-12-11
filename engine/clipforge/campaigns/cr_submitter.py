@@ -176,9 +176,13 @@ async def explore(data_dir: Path, url: str, click_text: str | None = None) -> di
             inputs: [...document.querySelectorAll('input,textarea,select')].filter(vis).map(e => ({tag: e.tagName, type: e.type,
                      name: e.name, placeholder: e.placeholder, label: e.getAttribute('aria-label') || ''})).slice(0, 30),
             dialogs: [...document.querySelectorAll('[role=dialog]')].filter(vis).map(e => e.innerText.slice(0, 400)),
+            links: [...new Set([...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href'))
+                     .filter(h => h && h.startsWith('/') && !h.startsWith('//')).map(h => h.split('?')[0]))].slice(0, 80),
           };
         }""")
         info["logged_in"] = await is_logged_in(ctx)
+        # Solo nombres de cookies (nunca valores) para ajustar la detección de sesión.
+        info["cookie_names"] = sorted({c["name"] for c in await ctx.cookies()})[:60]
         return info
     finally:
         await ctx.close()
