@@ -10,6 +10,8 @@ from .config import Settings
 
 
 def main() -> None:
+    from .quiet import hide_child_consoles
+    hide_child_consoles()  # sin ventanas de terminal al lanzar ffmpeg, yt-dlp, etc.
     settings = Settings()
     settings.ensure_dirs()
     if sys.stdout is None or sys.stderr is None:
