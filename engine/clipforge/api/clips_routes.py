@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 
 from ..audit import record
+from ..clips import platform
 from ..clips.sources import VIDEO_EXT, SourceError, normalize_url
 from ..clips.templates import BUILTIN
 from ..state import AppState
@@ -87,7 +88,28 @@ def register_clip_routes(app: FastAPI, state: AppState) -> None:
 
     @app.post("/api/sources", status_code=201)
     def add_source(body: SourceIn, st: StateDep, device: AdminDep) -> dict:
-        if body.url:
+        kind = "file" if body.file else "url"
+        if body.url and platform.platform_of(body.url):
+            # YouTube/Twitch/Kick: solo si el brief de la campaña nombra ese canal o video.
+            with st.sessions() as db:
+                camp = db.get(Campaign, body.campaign_id) if body.campaign_id is not None else None
+                allowed = list((camp.rules or {}).get("source_channels") or []) if camp else []
+            canon = platform.canonical(body.url)
+            if not canon or "video" not in canon:
+                raise HTTPException(422, "Pon el enlace de un video o directo concreto; los canales del brief "
+                                         "se revisan solos cada hora")
+
+            def _matches(a: str) -> bool:
+                c = platform.canonical(a)
+                if not c or not canon or c["platform"] != canon["platform"]:
+                    return False
+                # El canal real del video se comprueba con sus metadatos al importar.
+                return c.get("video") == canon["video"] or "video" not in c
+            ok = any(_matches(a) for a in allowed)
+            if not ok:
+                raise HTTPException(422, "Ese canal o video no está autorizado en el brief de la campaña elegida")
+            kind = "platform"  # canal y fechas se verifican con los datos reales al importar
+        elif body.url:
             try:
                 normalize_url(body.url)
             except SourceError as exc:
@@ -96,7 +118,7 @@ def register_clip_routes(app: FastAPI, state: AppState) -> None:
         with st.sessions.begin() as db:
             if body.campaign_id is not None and db.get(Campaign, body.campaign_id) is None:
                 raise HTTPException(404, "Campaña inexistente")
-            src = SourceVideo(kind="file" if body.file else "url", origin=origin,
+            src = SourceVideo(kind=kind, origin=origin,
                               title=body.title or Path(origin.split("?")[0]).stem[:200],
                               language=body.language, template=body.template, campaign_id=body.campaign_id)
             db.add(src)

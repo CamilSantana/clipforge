@@ -234,6 +234,11 @@ async def upsert_campaign(state: AppState, source: str, data: dict, ai, notify=N
         rules = (await read_rules(brief, ai)).to_dict()
         if old_rules.get("learned"):
             rules["learned"] = old_rules["learned"]
+    elif brief and "source_channels" not in old_rules and old_hash:
+        # Campañas guardadas antes de existir las fuentes autorizadas: se completan sin IA.
+        quick = parse_brief(brief)
+        rules = {**old_rules, "source_channels": quick.source_channels,
+                 "source_from": quick.source_from, "source_to": quick.source_to}
     with state.sessions.begin() as db:
         camp = db.scalar(select(Campaign).where(Campaign.source == source,
                                                 Campaign.external_id == data["external_id"]))

@@ -19,6 +19,8 @@ dependencies = [
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]
 # Enviador de Content Rewards (usa el Edge instalado, sin descargar navegadores)
 browser = ["playwright>=1.48"]
+# Material de canales/directos autorizados por el brief (YouTube necesita Deno instalado)
+platform = ["yt-dlp[default]>=2026.1"]
 # IA local en Fenrir (GPU NVIDIA): Whisper + librerías CUDA 12 de NVIDIA
 ai = ["faster-whisper>=1.1", "nvidia-cublas-cu12", "nvidia-cudnn-cu12>=9,<10"]
 

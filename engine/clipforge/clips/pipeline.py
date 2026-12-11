@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,7 @@ from ..audit import record
 from ..jobs.worker import PermanentError
 from ..state import AppState
 from ..storage.models import Campaign, Clip, SourceVideo, StyleGene
-from . import ff, inspector, render, scoring, signals, sources
+from . import ff, inspector, platform, render, scoring, signals, sources
 from .llm import LocalAI
 from .templates import get_template
 from .transcribe import Transcriber, Transcript, WhisperTranscriber, cached_transcribe
@@ -100,6 +101,24 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
         try:
             if src.kind == "file":
                 path = await asyncio.to_thread(sources.import_from_inbox, s.inbox_dir, src.origin, dest_dir)
+            elif src.kind == "platform":
+                # Solo con permiso del brief: se vuelven a comprobar canal y fechas con los datos reales.
+                with state.sessions() as db:
+                    camp = db.get(Campaign, src.campaign_id) if src.campaign_id else None
+                    rules = dict(camp.rules or {}) if camp else {}
+                    usable = camp is not None and camp.status == "active"
+                if not usable:
+                    raise sources.SourceError("La campaña de este video ya no está activa")
+                try:
+                    path, info = await asyncio.to_thread(platform.download, src.origin, rules, dest_dir,
+                                                         int(s.max_source_gb * 1024**3))
+                except platform.LiveNotFinished:
+                    _update_source(state, sid, status="waiting_live")
+                    state.queue.enqueue("source_import", {"source_id": sid}, resource="net", max_attempts=3,
+                                        delay=timedelta(minutes=30))
+                    return {"waiting": "directo en curso"}
+                if info.get("title") and not src.title:
+                    _update_source(state, sid, title=str(info["title"])[:200])
             else:
                 path = await sources.download(src.origin, dest_dir, int(s.max_source_gb * 1024**3), http=http)
             dur = await asyncio.to_thread(ff.duration, path)
