@@ -7,6 +7,14 @@ from clipforge.api.app import create_app
 from clipforge.config import Settings
 
 
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    """Las pruebas no heredan la configuración real de Fenrir (p. ej. CLIPFORGE_DRY_RUN=false)."""
+    import os
+    for k in [k for k in os.environ if k.startswith("CLIPFORGE_")]:
+        monkeypatch.delenv(k, raising=False)
+
+
 @pytest.fixture()
 def settings(tmp_path) -> Settings:
     return Settings(data_dir=tmp_path / "cf", min_free_disk_gb=1.0)
