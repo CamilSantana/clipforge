@@ -54,6 +54,10 @@ class CRConsentError(CRError):
     """El formulario pide aceptar requisitos y limo no ha dado permiso para hacerlo en su nombre."""
 
 
+class CRNotListedError(CRError):
+    """Se pulsó enviar pero el post no aparece en "Tus envíos" (cuenta no vinculada, enlace rechazado...)."""
+
+
 class CRAuthError(CRError):
     """No hay sesión: el usuario debe iniciar sesión en la ventana del enviador."""
 
@@ -460,17 +464,21 @@ async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str 
         # Prueba de verdad: el post tiene que aparecer en "Tus envíos". El texto de la página no basta.
         key = post_key(post_url)
         if key:
-            found = False
+            found, ids_visible = False, False
             for _ in range(3):
                 await page.goto(SUBMISSIONS_URL, wait_until="domcontentloaded")
                 await page.wait_for_timeout(4000)
-                if key in await page.content():
+                html = await page.content()
+                ids_visible = ids_visible or bool(re.search(r"(?:shorts/|watch\?v=|youtu\.be/|/reel/)[\w-]{6,}", html))
+                if key in html:
                     found = True
                     break
-            if not found:
-                raise CRError("Content Rewards no muestra el envío en 'Tus envíos'"
-                              + (f". El formulario decía: {dialog_text}" if dialog_text else ""))
-        return {"ok": True, "final_path": urlparse(page.url).path, "dialog": dialog_text}
+            # Si la lista no muestra enlaces no se puede comprobar: no es un fallo (y no se reintenta).
+            if not found and ids_visible:
+                raise CRNotListedError("Content Rewards no muestra el envío en 'Tus envíos'"
+                                       + (f". El formulario decía: {dialog_text}" if dialog_text else ""))
+            return {"ok": True, "verified": found, "dialog": dialog_text}
+        return {"ok": True, "verified": False, "dialog": dialog_text}
     finally:
         await _close(pw, ctx)
 
@@ -534,9 +542,18 @@ def make_cr_handler(state, notify=None):
             if notify:
                 await notify(f"⛔ Enviador de Content Rewards detenido: {exc}")
             raise PermanentError(str(exc)) from exc
+        except CRNotListedError as exc:
+            # No se reintenta: reenviar podría duplicar el envío. Se avisa con lo que dijo el formulario.
+            with state.sessions.begin() as db:
+                db.get(Publication, pid).cr_status = "no_aparece"
+                record(db, "worker", "cr.not_listed", publication_id=pid, error=str(exc)[:300])
+            if notify:
+                await notify(f"⚠️ {pub.url} no quedó enviado a Content Rewards ({camp.name}): {exc}")
+            raise PermanentError(str(exc)) from exc
         with state.sessions.begin() as db:
-            db.get(Publication, pid).cr_status = "enviado"
-            record(db, "worker", "cr.submitted", publication_id=pid, campaign=camp.name)
+            db.get(Publication, pid).cr_status = "enviado" if out.get("verified") else "enviado_sin_confirmar"
+            record(db, "worker", "cr.submitted", publication_id=pid, campaign=camp.name,
+                   verified=bool(out.get("verified")), dialog=out.get("dialog", ""))
         return out
 
     return handle
