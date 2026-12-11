@@ -250,3 +250,30 @@ def test_zip_folder_extracts_only_videos(tmp_path):
     out = extract_zip_videos(z, tmp_path / "out", 10_000)
     assert len(out) == 2 and all(p.parent == tmp_path / "out" for p in out)
     assert sorted(p.suffix for p in out) == [".mov", ".mp4"]
+
+
+def test_music_mode_candidates_and_screen_text():
+    import numpy as np
+
+    from clipforge.clips.scoring import music_candidates, screen_text_lines
+    from clipforge.clips.signals import Signals
+    n = 190
+    z = np.zeros(n)
+    audio = z.copy(); audio[100:130] = 3.0
+    sig = Signals(n, audio, z, z, z, z, z)
+    short = music_candidates(sig, 25.0)
+    assert len(short) == 1 and short[0].end == 25.0
+    long = music_candidates(sig, 190.0, max_clips=2)
+    assert long and 95 <= long[0].start <= 102
+    brief = ("ON SCREEN TEXT   REQUIRED\nEvery clip needs text.\nANGLE\nEXAMPLE LINES\nBritish invasion of Nashville\n"
+             "The british invasion of nashville was not on my 2026 bingo card 😭\n"
+             "This collab sounds even better live\nCAPTIONS & TAGGING\nUse #cmas on every post.")
+    lines = screen_text_lines(brief)
+    assert "this collab sounds even better live" in lines and not any("#" in l for l in lines)
+
+
+def test_screen_text_in_subtitles():
+    from clipforge.clips.render import build_ass
+    from clipforge.clips.templates import get_template
+    ass = build_ass([], get_template("blur"), "this collab sounds even better live", 12.0)
+    assert "Top" in ass and "THIS COLLAB" not in ass and "this collab sounds even better live" in ass

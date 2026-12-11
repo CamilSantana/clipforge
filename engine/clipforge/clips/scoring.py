@@ -141,6 +141,59 @@ def find_candidates(sig: Signals, tr: Transcript, *, min_len: float = 20, max_le
     return chosen
 
 
+def music_candidates(sig: Signals, duration: float, *, min_len: float = 8, max_len: float = 45,
+                     max_clips: int = 3) -> list[Candidate]:
+    """Modo música/actuación en vivo (sin voz que recortar): ventanas elegidas por energía del sonido,
+    picos y cambios de imagen. Un video corto se usa casi entero."""
+    if duration < min_len:
+        return []
+    if duration <= max_len + 3:
+        end = min(duration, max_len)
+        return [Candidate(0.0, round(end, 2), 50.0, {"modo": 1.0}, "", None, [(0.0, round(end, 2))])]
+    length = max(min_len, min(max_len, 30.0))
+    found = []
+    t = 0.0
+    while t + length <= duration:
+        lo, hi = int(t), int(math.ceil(t + length))
+        val = (float(np.mean(sig.audio[lo:hi])) if sig.audio[lo:hi].size else 0.0) \
+            + 0.8 * _mean(sig.audio_peak, lo, min(lo + 3, hi)) + 0.4 * _mean(sig.visual, lo, hi) \
+            - 2.0 * _mean(sig.silence, lo, hi)
+        found.append(Candidate(round(t, 2), round(t + length, 2), round(50 + 10 * val, 2), {"modo": 1.0}, ""))
+        t += 2.0
+    found.sort(key=lambda c: c.score, reverse=True)
+    chosen: list[Candidate] = []
+    for c in found:
+        if all(c.end <= o.start or c.start >= o.end for o in chosen):
+            c.keep = [(c.start, c.end)]
+            chosen.append(c)
+        if len(chosen) >= max_clips:
+            break
+    return chosen
+
+
+def screen_text_lines(brief: str, limit: int = 12) -> list[str]:
+    """Frases de ejemplo para el texto en pantalla que da el propio brief ("EXAMPLE LINES",
+    "on screen text"...). La campaña dice usarlas o escribir otras parecidas."""
+    import re
+    low = brief or ""
+    m = re.search(r"(?:example lines|on[- ]screen text|text bank|texto en pantalla)", low, re.I)
+    if not m:
+        return []
+    out: list[str] = []
+    for raw in low[m.end():m.end() + 4000].splitlines():
+        line = raw.strip(" \t•-·")
+        if not line:
+            continue
+        if line.isupper() and len(line) > 3 and out:  # siguiente sección (CAPTIONS & TAGGING...)
+            break
+        if 15 <= len(line) <= 90 and not line.isupper() and not re.search(r"https?://|#\w", line) \
+                and not re.match(r"(?i)(angle|every clip|use these|lowercase)", line):
+            out.append(line[0].lower() + line[1:] if line[:2] != line[:2].upper() else line)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def heuristic_title(text: str, limit: int = 90) -> str:
     """Título de respaldo si no hay IA local: la primera frase con gancho."""
     sentences = [s.strip() for s in text.replace("!", "!|").replace("?", "?|").replace(".", ".|").split("|")]

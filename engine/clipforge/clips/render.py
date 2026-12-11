@@ -94,7 +94,7 @@ def chunk_words(words: list[Word], size: int) -> list[list[Word]]:
     return chunks
 
 
-def build_ass(words: list[Word], tpl: Template) -> str:
+def build_ass(words: list[Word], tpl: Template, screen_text: str | None = None, duration: float = 0) -> str:
     style = (f"Style: Main,{tpl.font},{tpl.font_size},{_ass_color(tpl.color)},{_ass_color(tpl.highlight)},"
              f"&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,{tpl.outline},2,5,"
              f"{SAFE_LEFT},{SAFE_RIGHT},0,1")
@@ -102,9 +102,14 @@ def build_ass(words: list[Word], tpl: Template) -> str:
             f"PlayResX: {W}\nPlayResY: {H}\n\n[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
             "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
-            "Alignment, MarginL, MarginR, MarginV, Encoding\n" + style + "\n\n[Events]\n"
+            "Alignment, MarginL, MarginR, MarginV, Encoding\n" + style + "\n"
+            f"Style: Top,{tpl.font},64,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,"
+            f"1,6,2,8,{SAFE_LEFT + 30},{SAFE_RIGHT + 30},0,1\n\n[Events]\n"
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
     lines = []
+    if screen_text and duration > 0:  # texto en pantalla fijo (lo exigen algunas campañas), arriba en zona segura
+        txt = clean_text(screen_text, tpl.allow_emojis).replace("\n", "\\N")
+        lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(duration)},Top,,0,0,0,,{{\\an8\\pos({W // 2},300)}}{txt}")
     pos = f"\\an5\\pos({W // 2},{tpl.subtitle_y})"
     hl = _ass_color(tpl.highlight)
     chunks = chunk_words(words, tpl.words_per_chunk)
@@ -202,7 +207,7 @@ def encoder_args(use_nvenc: bool) -> list[str]:
 
 
 def render_clip(source: Path, plan: RenderPlan, tpl: Template, out: Path, *, use_nvenc: bool | None = None,
-                loudness: dict | None = None) -> Path:
+                loudness: dict | None = None, screen_text: str | None = None) -> Path:
     if not plan.pieces:
         raise ValueError("El clip no tiene tramos")
     use_nvenc = ff.has_nvenc() if use_nvenc is None else use_nvenc
@@ -212,7 +217,7 @@ def render_clip(source: Path, plan: RenderPlan, tpl: Template, out: Path, *, use
             f"offset={m['target_offset']}:linear=true,aresample=48000")
     with tempfile.TemporaryDirectory(prefix="cf-render-") as tmp:
         work = Path(tmp)
-        (work / "subs.ass").write_text(build_ass(plan.words, tpl), encoding="utf-8")
+        (work / "subs.ass").write_text(build_ass(plan.words, tpl, screen_text, plan.duration), encoding="utf-8")
         shutil.copytree(FONTS_DIR, work / "fonts", ignore=shutil.ignore_patterns("*.txt"))
         graph = (_concat_graph(plan.pieces, video=True) + ";" + layout_filter(tpl, "vc", "vl")
                  + ";[vl]format=yuv420p,ass=subs.ass:fontsdir=fonts[vout];[ac]" + norm + "[aout]")

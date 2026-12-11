@@ -181,8 +181,11 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
             src = db.get(SourceVideo, sid)
         tr = await asyncio.to_thread(cached_transcribe, transcriber, Path(src.path), src.language)
         if not tr.segments:
-            _fail_source(sid, "No se detectó voz en el video")
-            raise PermanentError("Sin voz")
+            # Sin voz: puede ser música o una actuación en vivo. Solo se sigue si la campaña lo admite
+            # (material de campaña); un video propio sin voz no tiene de dónde sacar un buen clip.
+            if not src.campaign_id:
+                _fail_source(sid, "No se detectó voz en el video")
+                raise PermanentError("Sin voz")
         _update_source(state, sid, status="transcribed", language=src.language or tr.language)
         state.queue.enqueue("analyze", {"source_id": sid}, resource="cpu", max_attempts=3)
         return {"segments": len(tr.segments), "language": tr.language}
@@ -207,17 +210,35 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
         from ..learning import learned_weights
         cands = scoring.find_candidates(sig, tr, min_len=tpl.min_len, max_len=tpl.max_len, max_clips=max_clips,
                                         learned=learned_weights(state))
+        if not cands and src.campaign_id:
+            # Música / actuación en vivo o videos cortos de la campaña: modo música.
+            min_len = float((rules or {}).get("min_duration") or 8)
+            cands = scoring.music_candidates(sig, tr.duration or float(src.duration or 0), min_len=max(min_len, 8),
+                                             max_len=min(tpl.max_len, 45.0), max_clips=3)
+            tpl_tighten_off = True
+            with state.sessions() as db:
+                camp = db.get(Campaign, src.campaign_id)
+                lines = scoring.screen_text_lines(camp.brief_text if camp else "")
+                camp_name = camp.name if camp else ""
+            for n, c in enumerate(cands):
+                line = lines[n % len(lines)] if lines else ""
+                c.detail = {**c.detail, "screen_text": line}
+                c.text = line
+                c.title_override = (f"{line} | {camp_name}" if line else camp_name)[:100]
+        else:
+            tpl_tighten_off = False
         if not cands:
             _fail_source(sid, "No hay tramos con la duración de la plantilla")
             raise PermanentError("Sin candidatos")
         ids = []
         with state.sessions.begin() as db:
             for c in cands:
-                keep = c.keep if tpl.tighten else [(c.start, c.end)]
+                keep = c.keep if (tpl.tighten and not tpl_tighten_off) else [(c.start, c.end)]
                 clip = Clip(source_id=sid, start=c.start, end=c.end, score=c.score,
                             score_detail={**c.detail, "keep": [list(k) for k in keep],
                                           "genes": style["genes"], "explored": style["explored"]},
-                            title=scoring.heuristic_title(c.text), text=c.text[:4000], template=tpl.id,
+                            title=getattr(c, "title_override", None) or scoring.heuristic_title(c.text),
+                            text=c.text[:4000], template=tpl.id,
                             hook=(c.hook if tpl.hook_first else None))
                 db.add(clip)
                 db.flush()
@@ -276,7 +297,7 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
         keep = [tuple(k) for k in clip.score_detail.get("keep", [[clip.start, clip.end]])]
         plan = render.build_plan(tr, clip.start, clip.end, keep, clip.hook)
         out = s.media_dir / "clips" / f"clip-{clip.id}.mp4"
-        render.render_clip(video, plan, tpl, out)
+        render.render_clip(video, plan, tpl, out, screen_text=(clip.score_detail or {}).get("screen_text"))
         cover_at = 0.5 if clip.hook else min(plan.duration / 3, 3.0)
         cover = render.render_cover(out, cover_at, clip.title, tpl, out.with_suffix(".jpg"))
         return out, cover, plan.duration
