@@ -128,14 +128,40 @@ def _locator(page, step: dict[str, Any]):
     return loc.last if step.get("last") else loc.first
 
 
+_PROFILE_LOCK = asyncio.Lock()  # el perfil de Edge solo admite un navegador a la vez
+
+
 async def _launch(data_dir: Path, *, headless: bool):
+    """Abre Edge con el perfil de CR. Espera su turno: varios trabajos no pueden usar el perfil a la vez."""
     from playwright.async_api import async_playwright
 
-    pw = await async_playwright().start()
-    ctx = await pw.chromium.launch_persistent_context(
-        str(profile_dir(data_dir)), channel="msedge", headless=headless,
-        viewport={"width": 1280, "height": 900}, locale="es-ES")
-    return pw, ctx
+    await _PROFILE_LOCK.acquire()
+    pw = None
+    try:
+        pw = await async_playwright().start()
+        for attempt in range(3):
+            try:
+                ctx = await pw.chromium.launch_persistent_context(
+                    str(profile_dir(data_dir)), channel="msedge", headless=headless,
+                    viewport={"width": 1280, "height": 900}, locale="es-ES")
+                return pw, ctx
+            except Exception:  # noqa: BLE001 - perfil aún bloqueado por un Edge que se está cerrando
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(5)
+    except BaseException:
+        if pw is not None:
+            await pw.stop()
+        _PROFILE_LOCK.release()
+        raise
+
+
+async def _close(pw, ctx) -> None:
+    try:
+        await _close(pw, ctx)
+    finally:
+        if _PROFILE_LOCK.locked():
+            _PROFILE_LOCK.release()
 
 
 async def login_window(data_dir: Path, wait_minutes: int = 10) -> bool:
@@ -151,8 +177,7 @@ async def login_window(data_dir: Path, wait_minutes: int = 10) -> bool:
                 return True
         return False
     finally:
-        await ctx.close()
-        await pw.stop()
+        await _close(pw, ctx)
 
 
 SESSION_COOKIES = ("__host-cr-session", "__host-cr-access-token")
@@ -184,8 +209,7 @@ async def joined_campaigns(data_dir: Path) -> set[str]:
         source = main_hrefs or hrefs
         return {m.group(1) for h in source if h and (m := UUID_RE.search(h))}
     finally:
-        await ctx.close()
-        await pw.stop()
+        await _close(pw, ctx)
 
 
 async def my_campaigns_text(data_dir: Path) -> str:
@@ -200,8 +224,7 @@ async def my_campaigns_text(data_dir: Path) -> str:
         await _guard(page)
         return await page.evaluate("() => (document.querySelector('main') || document.body).innerText.slice(0, 40000)")
     finally:
-        await ctx.close()
-        await pw.stop()
+        await _close(pw, ctx)
 
 
 TAB_WORDS = r"^\s*(recursos|resources|requisitos|requirements|brief|detalles|details|reglas|rules|guidelines|materiales|assets)\s*$"
@@ -251,8 +274,7 @@ async def read_campaign(data_dir: Path, url: str) -> dict[str, Any]:
         return {"text": full, "links": sorted(links)[:200],
                 "joined": bool(re.search(r"\bse uni[oó]\b|\bjoined\b|\bunido\b", full, re.I))}
     finally:
-        await ctx.close()
-        await pw.stop()
+        await _close(pw, ctx)
 
 
 async def explore(data_dir: Path, url: str, click_text: str | None = None) -> dict[str, Any]:
@@ -286,8 +308,7 @@ async def explore(data_dir: Path, url: str, click_text: str | None = None) -> di
         info["cookie_names"] = sorted({c["name"] for c in await ctx.cookies()})[:60]
         return info
     finally:
-        await ctx.close()
-        await pw.stop()
+        await _close(pw, ctx)
 
 
 async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str = "",
@@ -325,8 +346,7 @@ async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str 
             await _guard(page)
         return {"ok": True, "final_path": urlparse(page.url).path}
     finally:
-        await ctx.close()
-        await pw.stop()
+        await _close(pw, ctx)
 
 
 CONSENT_FILE = "cr-consent.json"
