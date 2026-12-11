@@ -186,8 +186,9 @@ def _js_runtime() -> dict[str, Any]:
     import shutil
     path = shutil.which("deno")
     if not path:
-        cand = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "deno.exe"
-        path = str(cand) if cand.is_file() else None
+        base = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet"
+        cands = [base / "Links" / "deno.exe", *sorted(base.glob("Packages/DenoLand.Deno*/deno.exe"))]
+        path = next((str(c) for c in cands if c.is_file()), None)
     return {"js_runtimes": {"deno": {"path": path}}} if path else {}
 
 

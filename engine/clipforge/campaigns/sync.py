@@ -370,13 +370,21 @@ async def sync_contentrewards(state: AppState, ai, notify=None, fetch=None) -> d
     from .contentrewards import fetch_campaigns
     items = await (fetch or fetch_campaigns)()
     seen, changed = 0, 0
+    from .contentrewards import classify
     excluded = {str(i["id"]): i["excluded"] for i in items if i.get("excluded")}
+    listed = {str(i["id"]) for i in items}
     with state.sessions.begin() as db:
         for c in db.scalars(select(Campaign).where(Campaign.source == "contentrewards")):
+            if c.external_id not in listed:
+                if classify(c.name, c.brief_text or "") != "clipping":
+                    excluded[c.external_id] = "ugc"
+                elif len(listed) >= 20 and c.status == "active" and not c.joined:
+                    c.status = "ended"  # ya no aparece en el directorio público
+                    continue
             if c.external_id in excluded and c.status != "excluded":
                 c.status = "excluded"
                 record(db, "worker", "campaign.excluded", campaign_id=c.id, category=excluded[c.external_id])
-            elif c.external_id not in excluded and c.status == "excluded":
+            elif c.external_id in listed and c.external_id not in excluded and c.status == "excluded":
                 c.status = "active"  # vuelve si ya no se considera UGC
     for item in items:
         if item.get("excluded"):
