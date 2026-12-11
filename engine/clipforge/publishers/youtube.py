@@ -28,6 +28,8 @@ class UploadRequest:
     synthetic_media: bool = False
     category_id: str = "20"  # Gaming
     privacy: str = "public"
+    language: str | None = None  # "en"/"es": idioma del título/descripción (público al que se muestra)
+    audio_language: str | None = None  # idioma real del audio del clip
 
 
 async def access_token(http: httpx.AsyncClient, client_id: str, client_secret: str, refresh: str) -> str:
@@ -43,7 +45,9 @@ async def upload(http: httpx.AsyncClient, token: str, req: UploadRequest) -> dic
     size = req.path.stat().st_size
     meta = {
         "snippet": {"title": req.title[:100], "description": req.description[:5000],
-                    "categoryId": req.category_id},
+                    "categoryId": req.category_id,
+                    **({"defaultLanguage": req.language} if req.language else {}),
+                    **({"defaultAudioLanguage": req.audio_language} if req.audio_language else {})},
         "status": {"privacyStatus": req.privacy, "selfDeclaredMadeForKids": False,
                    "containsSyntheticMedia": req.synthetic_media},
     }

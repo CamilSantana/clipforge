@@ -17,6 +17,10 @@ def test_youtube_resumable_upload_with_resume(state, tmp_path, monkeypatch):
             return httpx.Response(200, json={"access_token": "at"})
         if request.method == "POST" and "upload" in request.url.path:
             assert request.url.params["uploadType"] == "resumable"
+            import json as _j
+            snip = _j.loads(request.content)["snippet"]
+            assert snip["defaultLanguage"] == "en"
+            assert "defaultAudioLanguage" not in snip  # audio desconocido: no se inventa
             return httpx.Response(200, headers={"location": "https://upload.example/session1"})
         if request.method == "PUT":
             calls["put"] += 1
@@ -29,7 +33,7 @@ def test_youtube_resumable_upload_with_resume(state, tmp_path, monkeypatch):
     import clipforge.publishing as pubmod
     monkeypatch.setattr(pubmod, "probe", lambda p: _Info())
     with state.sessions.begin() as db:
-        acc = Account(platform="youtube", external_id="UC1", handle="@c")
+        acc = Account(platform="youtube", external_id="UC1", handle="@c", language="en")
         db.add(acc)
         db.flush()
         put_secret(db, state.vault, "app:youtube", "client_id", "cid")

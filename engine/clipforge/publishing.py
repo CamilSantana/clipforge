@@ -15,7 +15,7 @@ from .jobs.worker import PermanentError
 from .media_probe import ProbeError, check_for_format, probe
 from .publishers import youtube
 from .state import AppState
-from .storage.models import Account, Clip, Publication
+from .storage.models import Account, Clip, Publication, SourceVideo
 from .storage.secrets_repo import get_secret
 
 VIDEO_EXT = {".mp4", ".mov"}
@@ -117,6 +117,9 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
             cid = get_secret(db, state.vault, "app:youtube", "client_id")
             sec = get_secret(db, state.vault, "app:youtube", "client_secret")
             refresh = get_secret(db, state.vault, f"account:{account.id}", "refresh_token")
+            clip = db.get(Clip, pub.clip_id) if pub.clip_id else None
+            src = db.get(SourceVideo, clip.source_id) if clip else None
+            audio_lang = (src.language or None) if src else None
         if not (cid and sec and refresh):
             raise PermanentError("La cuenta de YouTube no está conectada")
         try:
@@ -127,7 +130,8 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
                 record(db, "worker", "account.needs_reauth", account=account.handle)
             raise PermanentError(str(exc)) from exc
         video = await youtube.upload(client, token, youtube.UploadRequest(
-            path=Path(pub.video_path), title=pub.title, description=pub.description))
+            path=Path(pub.video_path), title=pub.title, description=pub.description,
+            language=(account.language or None), audio_language=audio_lang))
         vid = video["id"]
         url = f"https://www.youtube.com/shorts/{vid}" if pub.format == "short" else f"https://youtu.be/{vid}"
         _finish(pub.id, "published", external_id=vid, url=url,
