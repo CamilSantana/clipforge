@@ -380,6 +380,31 @@ async def explore(data_dir: Path, url: str, click_text: str | None = None) -> di
         await _close(pw, ctx)
 
 
+async def _check_box(page, loc) -> None:
+    """Marca una casilla aunque el <input> esté oculto (clase sr-only) y lo visible sea su etiqueta."""
+    loc = loc.first
+    await loc.wait_for(state="attached", timeout=15000)
+    if await loc.is_checked():
+        return
+    tries = [
+        lambda: loc.check(timeout=4000),
+        # El input oculto suele estar dentro (o al lado) de una <label> visible: se pulsa la etiqueta.
+        lambda: loc.locator("xpath=ancestor::label[1]").click(timeout=4000),
+        lambda: page.locator("[role=dialog] label:has(input[type=checkbox])").first.click(timeout=4000),
+        lambda: page.locator("[role=dialog] [role=checkbox]").first.click(timeout=4000),
+        lambda: loc.check(force=True, timeout=4000),
+    ]
+    for attempt in tries:
+        try:
+            await attempt()
+        except Exception:  # noqa: BLE001 - se prueba la siguiente forma
+            pass
+        await page.wait_for_timeout(300)
+        if await loc.is_checked():
+            return
+    raise CRError("No se pudo marcar la casilla de requisitos de Content Rewards")
+
+
 async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str = "",
                  steps: list[dict[str, Any]] | None = None, accept_requirements: bool = False) -> dict[str, Any]:
     if not host_allowed(campaign_url):
@@ -406,7 +431,7 @@ async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str 
             elif action == "check":
                 if step.get("consent") and not accept_requirements:
                     raise CRConsentError("Content Rewards pide aceptar los requisitos y no hay permiso para hacerlo")
-                await _locator(page, step).check(timeout=15000)
+                await _check_box(page, _locator(page, step))
             elif action == "expect_text":
                 await page.wait_for_timeout(2500)
                 body = (await page.inner_text("body")).lower()
