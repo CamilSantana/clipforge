@@ -11,6 +11,7 @@ print('largo', len(t))
 print(t[:2500])
 
 '@ | Set-Content -Encoding UTF8 $f
+$env:PYTHONIOENCODING = "utf-8"
 Stop-ScheduledTask -TaskName ClipForge; Start-Sleep 5
 & .\.venv\Scripts\python.exe $f 2>&1 | Select-Object -First 80
 Remove-Item $f
