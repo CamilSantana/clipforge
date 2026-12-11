@@ -91,6 +91,29 @@ def _first(obj: dict, *names: str) -> Any:
     return None
 
 
+_MATERIAL = re.compile(
+    r"highlight|\bstreams?\b|\bstreamer|\bvods?\b|podcast|episode|\bep\.? ?\d|footage|trailer|interview|"
+    r"entrevista|gameplay|repositor|approved (?:clips|folder|content|footage)|content folder|official (?:content|folder|clips)|"
+    r"best moments|mejores momentos|stand-?up|live performance|\bclip (?:the|his|her|their|my|our|any|from|official)\b|"
+    r"\bclips? of\b|\bclippe|clippea|clipping (?:campaign|army)|\bclip my\b|their videos|his videos|her videos", re.I)
+_UGC_SIGNS = re.compile(
+    r"\bugc\b|slideshow|carrusel|carousel|original (?:short-form )?(?:videos?|content)|film yourself|faceless|"
+    r"per video|create (?:short-form |short |new |\w+ themed )?(?:videos|content)|make (?:original|short-form|short) |"
+    r"make (?:your own )?(?:videos|content)|showcas|get creative|"
+    r"send (?:gamers|viewers|people) to|use code|download the app|\bour app\b|\bapp that\b|reposting", re.I)
+
+
+def classify(title: str, description: str = "") -> str:
+    """'clipping' si hay material que recortar; 'ugc' si pide crear contenido propio."""
+    title_l = title.lower()
+    if re.search(r"\bugc\b|slideshow", title_l) and not re.search(r"\bclip", title_l.replace("ugc", "")):
+        return "ugc"
+    text = re.sub(r"https?://\S+|\b[\w.-]+\.\w{2,4}/\S*", " ", f"{title}\n{description}")
+    if _UGC_SIGNS.search(text) and not _MATERIAL.search(text):
+        return "ugc"
+    return "clipping"
+
+
 def to_campaign(obj: dict) -> dict | None:
     """Convierte un objeto de la página al formato flexible que entiende map_campaign."""
     if isinstance(obj.get("campaign"), dict):  # {"campaign": {...}, "metrics": {...}}
@@ -106,12 +129,11 @@ def to_campaign(obj: dict) -> dict | None:
         spent = round(total - _num(obj["availableBudgetRaw"]), 2)
     if obj.get("type") not in (None, "cpm"):  # solo campañas que pagan por vistas
         return None
-    # "category" de CR es el tema (gaming, música...), no el tipo: no sirve para filtrar.
-    # Fuera solo lo que es claramente UGC/slideshow y no se presenta como clipping.
-    category = str(_first(obj, "category", "group") or "").lower()
-    kind_text = f"{category} {name}".lower()
-    if re.search(r"\bugc\b|slideshow|carrusel|carousel", kind_text) and "clip" not in str(name).lower():
-        return {"id": str(cid), "title": str(name), "excluded": category or "ugc"}
+    # CR no marca el tipo de campaña ("category" es el tema). Se decide por el texto: fuera lo que pide
+    # contenido propio (UGC, slideshows, promocionar una app/producto) sin material que recortar.
+    kind = classify(str(name), str(_first(obj, "description", "requirements", "rules") or ""))
+    if kind != "clipping":
+        return {"id": str(cid), "title": str(name), "excluded": kind}
     platforms = _first(obj, "platforms", "allowedPlatforms") or []
     if isinstance(platforms, str):
         platforms = re.split(r"[,/|]", platforms)

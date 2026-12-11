@@ -295,7 +295,7 @@ def test_contentrewards_only_clipping(state):
     clip = to_campaign({**base, "id": "c1", "title": "Clip podcast", "category": "clipping"})
     ugc = to_campaign({**base, "id": "u1", "title": "Split-Screen UGC", "category": "lifestyle"})
     assert "excluded" not in to_campaign({**base, "id": "g1", "title": "Overwatch", "category": "gaming"})
-    assert "excluded" not in clip and ugc["excluded"] == "lifestyle"
+    assert "excluded" not in clip and ugc["excluded"] == "ugc"
 
     async def first():
         return [clip, to_campaign({**base, "id": "u1", "title": "Split-Screen"})]  # guardada antes del filtro
@@ -310,3 +310,13 @@ def test_contentrewards_only_clipping(state):
     with state.sessions() as db:
         assert db.query(Campaign).filter_by(external_id="u1").one().status == "excluded"
         assert db.query(Campaign).filter_by(external_id="c1").one().status == "active"
+
+
+def test_classify_clipping_vs_ugc():
+    from clipforge.campaigns.contentrewards import classify
+    assert classify("Eneba Clipping and UGC", "Make original short-form videos that send gamers to ne.ba/clip.") == "ugc"
+    assert classify("Stylit AI Outfit App | Up to $1,000 per Video", "Stylit, the app that puts outfits on you") == "ugc"
+    assert classify("Gameful [ROBLOX]", "Make your own videos about Roblox trading") == "ugc"
+    assert classify("Mumford & Sons Live Performance", "Clip the live performance from the approved folder.") == "clipping"
+    assert classify("$$8,000 Expedia x IShowSpeed Campaign", "Content must be from IShowSpeed's Stream 11.6.26.") == "clipping"
+    assert classify("Overwatch Season 6", "Clip the official Hudson hero trailer.") == "clipping"
