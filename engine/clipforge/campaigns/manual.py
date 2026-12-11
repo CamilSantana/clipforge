@@ -15,7 +15,7 @@ CHECKS: list[tuple[str, str]] = [
      "Poner en la bio de tus cuentas lo que pide la campaña (Instagram no deja cambiarla por API)."),
     (r"dedicated (?:page|account)s?|new (?:page|account)s?|fan ?page|cuentas? dedicad|p[aá]ginas? dedicad|new pages",
      "Usar cuentas dedicadas solo a esta campaña: elige o crea las cuentas y asígnalas."),
-    (r"(?:official|specified|campaign|trending) (?:sound|audio)|set (?:each clip|it) to the (?:official )?sound|"
+    (r"(?:official|specified|campaign) (?:sound|audio)|set (?:each clip|it) to the (?:official )?sound|"
      r"sonido oficial|audio oficial|usar el sonido",
      "Usar el sonido oficial dentro de la app (TikTok/Instagram); no se puede poner por API."),
     (r"\bdiscord\b", "Unirte al Discord de la campaña si lo exige."),

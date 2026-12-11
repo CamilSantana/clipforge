@@ -236,3 +236,17 @@ def test_document_detected_as_not_video(tmp_path):
     vid = tmp_path / "v.mp4"
     vid.write_bytes(b"\x00\x00\x00\x18ftypmp42")
     assert _is_document(pdf) and not _is_document(vid)
+
+
+def test_zip_folder_extracts_only_videos(tmp_path):
+    import zipfile
+
+    from clipforge.clips.sources import extract_zip_videos
+    z = tmp_path / "f.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("Live/../../evil.mp4", b"v1")
+        zf.writestr("Live/perf.MOV", b"v2")
+        zf.writestr("notes.pdf", b"%PDF")
+    out = extract_zip_videos(z, tmp_path / "out", 10_000)
+    assert len(out) == 2 and all(p.parent == tmp_path / "out" for p in out)
+    assert sorted(p.suffix for p in out) == [".mov", ".mp4"]

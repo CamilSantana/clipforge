@@ -46,6 +46,30 @@ def import_from_inbox(inbox: Path, relative: str, dest_dir: Path) -> Path:
     return dest
 
 
+def extract_zip_videos(archive: Path, dest_dir: Path, max_bytes: int, limit: int = 10) -> list[Path]:
+    """Saca solo los videos de un .zip (carpeta compartida de Dropbox/Drive): sin rutas peligrosas,
+    con límite de tamaño total y de cantidad. Devuelve las rutas extraídas."""
+    import zipfile
+    out: list[Path] = []
+    total = 0
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as zf:
+        for info in zf.infolist():
+            name = Path(info.filename.replace("\\", "/")).name
+            if info.is_dir() or not name or name.startswith(".") or Path(name).suffix.lower() not in VIDEO_EXT:
+                continue
+            total += info.file_size
+            if total > max_bytes:
+                raise SourceError("La carpeta de material supera el tamaño máximo permitido")
+            dest = dest_dir / f"{uuid.uuid4().hex[:10]}-{safe_name(Path(name).stem)}{Path(name).suffix.lower()}"
+            with zf.open(info) as src, open(dest, "wb") as fh:
+                shutil.copyfileobj(src, fh, 1024 * 1024)
+            out.append(dest)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def normalize_url(url: str) -> str:
     parsed = urlparse(url.strip())
     if parsed.scheme != "https" or not parsed.hostname:

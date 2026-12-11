@@ -58,6 +58,14 @@ RENDER_TOP = 5        # clips que se renderizan por video (el resto queda como c
 MAX_FIXES = 2
 
 
+def _is_zip(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(4) == b"PK\x03\x04"
+    except OSError:
+        return False
+
+
 def _is_document(path: Path) -> bool:
     """PDF, HTML, Office/zip o texto: no es un video aunque se haya guardado como .mp4."""
     try:
@@ -131,6 +139,26 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
                     _update_source(state, sid, title=str(info["title"])[:200])
             else:
                 path = await sources.download(src.origin, dest_dir, int(s.max_source_gb * 1024**3), http=http)
+            if src.kind == "url" and _is_zip(path):
+                # Carpeta compartida (Dropbox la baja como .zip): el primer video es esta fuente,
+                # el resto entra como fuentes nuevas de la misma campaña.
+                vids = await asyncio.to_thread(sources.extract_zip_videos, path, dest_dir,
+                                               int(s.max_source_gb * 1024**3))
+                path.unlink(missing_ok=True)
+                if not vids:
+                    _update_source(state, sid, status="document", error="La carpeta no tiene videos")
+                    return {"document": True}
+                path = vids[0]
+                for extra in vids[1:]:
+                    rel = f"campaign-{src.campaign_id or 0}-{extra.name}"
+                    s.inbox_dir.mkdir(parents=True, exist_ok=True)
+                    extra.replace(s.inbox_dir / rel)
+                    with state.sessions.begin() as db:
+                        new = SourceVideo(kind="file", origin=rel, campaign_id=src.campaign_id, title=extra.stem[:200])
+                        db.add(new)
+                        db.flush()
+                        new_id = new.id
+                    state.queue.enqueue("source_import", {"source_id": new_id}, resource="net", max_attempts=3)
             if src.kind == "url" and _is_document(path):
                 # Material de campaña que es un documento (p. ej. las "guidelines" en PDF), no un video.
                 path.unlink(missing_ok=True)
