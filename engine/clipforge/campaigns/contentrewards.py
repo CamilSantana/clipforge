@@ -106,6 +106,11 @@ def to_campaign(obj: dict) -> dict | None:
         spent = round(total - _num(obj["availableBudgetRaw"]), 2)
     if obj.get("type") not in (None, "cpm"):  # solo campañas que pagan por vistas
         return None
+    category = str(_first(obj, "category", "group") or "").lower()
+    if category and "clip" not in category:
+        # UGC, música, etc.: ClipForge solo trabaja campañas de clipping. Se devuelve marcada
+        # para que la sincronización pueda sacar de juego una que ya estuviera guardada.
+        return {"id": str(cid), "title": str(name), "excluded": category}
     platforms = _first(obj, "platforms", "allowedPlatforms") or []
     if isinstance(platforms, str):
         platforms = re.split(r"[,/|]", platforms)

@@ -285,3 +285,27 @@ def test_contentrewards_query_state_shape():
     d = map_campaign(items[0])
     assert d["cpm"] == {"instagram": 0.65, "youtube": 0.65}
     assert d["budget_total"] == 100000 and d["max_per_clip"] == 500
+
+
+def test_contentrewards_only_clipping(state):
+    """Las campañas UGC (o de otra categoría) no entran, y si ya estaban guardadas salen de juego."""
+    from clipforge.campaigns.contentrewards import to_campaign
+    from clipforge.campaigns.sync import sync_contentrewards
+    base = {"type": "cpm", "payoutSortRaw": 1.0, "platforms": ["youtube"]}
+    clip = to_campaign({**base, "id": "c1", "title": "Clip podcast", "category": "clipping"})
+    ugc = to_campaign({**base, "id": "u1", "title": "Split-Screen UGC", "category": "ugc"})
+    assert "excluded" not in clip and ugc["excluded"] == "ugc"
+
+    async def first():
+        return [clip, to_campaign({**base, "id": "u1", "title": "Split-Screen UGC"})]  # antes sin categoría
+
+    async def second():
+        return [clip, ugc]
+
+    asyncio.run(sync_contentrewards(state, None, fetch=first))
+    with state.sessions.begin() as db:
+        db.query(Campaign).filter_by(external_id="u1").one().joined = True
+    asyncio.run(sync_contentrewards(state, None, fetch=second))
+    with state.sessions() as db:
+        assert db.query(Campaign).filter_by(external_id="u1").one().status == "excluded"
+        assert db.query(Campaign).filter_by(external_id="c1").one().status == "active"

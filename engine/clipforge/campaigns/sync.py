@@ -179,19 +179,18 @@ def find_tool(tools: list[dict], include: str, exclude: str = r"$^") -> str | No
 
 # ---------- reglas del brief ----------
 
-_INSTRUCTION = re.compile(r"(must|required?|include|add|put|caption|descripti|bio|obligatori|debe|incluy|pon(er|ga)|agreg|añad)", re.I)
+_INSTRUCTION = re.compile(r"\b(must|required?|includ\w*|add|put|obligatori\w*|debes?|incluy\w*|pon(er|ga)?|agreg\w*|añad\w*)\b", re.I)
 
 
 def _is_instructed(phrase: str, brief: str) -> bool:
-    """La IA solo puede proponer un texto obligatorio si el brief lo pide de verdad:
-    la frase aparece entre comillas o justo después de una instrucción ("must include…")."""
+    """La IA solo puede proponer un texto obligatorio si el brief lo pide de verdad: la frase va
+    justo después (≤80 caracteres) de una instrucción ("must include…", "debes poner…"). Las comillas
+    solas no bastan (las descripciones copiadas suelen ir entre comillas) y un rótulo como
+    "Texto obligatorio en la descripción" no es el texto en sí."""
     low, p = brief.lower(), phrase.lower().strip()
-    if not p:
+    if not p or _INSTRUCTION.search(p) or len(p) > 120:
         return False
     for m in re.finditer(re.escape(p), low):
-        before = brief[max(0, m.start() - 1):m.start()]
-        if before in "\"“'«":
-            return True
         if _INSTRUCTION.search(brief[max(0, m.start() - 80):m.start()]):
             return True
     return False
@@ -219,7 +218,8 @@ def rules_diff(old: dict, new: dict) -> list[str]:
     return out
 
 
-async def upsert_campaign(state: AppState, source: str, data: dict, ai, notify=None) -> tuple[int, bool]:
+async def upsert_campaign(state: AppState, source: str, data: dict, ai, notify=None,
+                          force_rules: bool = False) -> tuple[int, bool]:
     """Crea o actualiza una campaña. Devuelve (id, brief_cambió)."""
     brief = data.pop("brief", "") or ""
     new_hash = brief_hash(brief) if brief else None
@@ -230,7 +230,7 @@ async def upsert_campaign(state: AppState, source: str, data: dict, ai, notify=N
         old_rules = dict(camp.rules or {}) if camp else {}
     changed = bool(old_hash and new_hash and old_hash != new_hash)
     rules = None
-    if new_hash and new_hash != old_hash:
+    if new_hash and (new_hash != old_hash or force_rules):
         rules = (await read_rules(brief, ai)).to_dict()
         if old_rules.get("learned"):
             rules["learned"] = old_rules["learned"]
@@ -365,7 +365,17 @@ async def sync_contentrewards(state: AppState, ai, notify=None, fetch=None) -> d
     from .contentrewards import fetch_campaigns
     items = await (fetch or fetch_campaigns)()
     seen, changed = 0, 0
+    excluded = {str(i["id"]): i["excluded"] for i in items if i.get("excluded")}
+    if excluded:
+        with state.sessions.begin() as db:
+            for c in db.scalars(select(Campaign).where(Campaign.source == "contentrewards",
+                                                       Campaign.external_id.in_(list(excluded)))):
+                if c.status != "excluded":
+                    c.status = "excluded"
+                    record(db, "worker", "campaign.excluded", campaign_id=c.id, category=excluded[c.external_id])
     for item in items:
+        if item.get("excluded"):
+            continue
         data = map_campaign(item)
         if data is None:
             continue

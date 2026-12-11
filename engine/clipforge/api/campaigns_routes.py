@@ -139,7 +139,7 @@ def register_campaign_routes(app: FastAPI, state: AppState, ai, mcp, notify) -> 
                 raise HTTPException(404, "Campaña inexistente")
             data = {"external_id": c.external_id, "name": c.name, "brief": body.brief}
             source = c.source
-        await upsert_campaign(st, source, data, ai, notify)
+        await upsert_campaign(st, source, data, ai, notify, force_rules=True)  # releer aunque el texto no cambie
         with st.sessions.begin() as db:
             record(db, device.name, "campaign.brief_set", campaign_id=cid)
             return {"rules": db.get(Campaign, cid).rules}
@@ -185,6 +185,8 @@ def register_campaign_routes(app: FastAPI, state: AppState, ai, mcp, notify) -> 
                 raise HTTPException(404, "Campaña inexistente")
             if action in {"join", "leave"}:
                 c.joined = action == "join"
+            elif c.status == "excluded":
+                raise HTTPException(409, "Campaña fuera de alcance (no es de clipping)")
             else:
                 c.status = "paused" if action == "pause" else "active"
             record(db, device.name, f"campaign.{action}", campaign_id=cid)

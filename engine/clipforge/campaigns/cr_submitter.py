@@ -36,9 +36,10 @@ CAPTCHA_HINTS = ("captcha", "verify you are human", "verifica que eres humano", 
 # Pasos por defecto (se aprenden con la sesión real y se guardan en cr-steps.json).
 DEFAULT_STEPS: list[dict[str, Any]] = [
     {"action": "goto", "url": "{campaign_url}"},
-    {"action": "click", "text": "Submit"},
-    {"action": "fill", "placeholder": "link", "value": "{post_url}"},
-    {"action": "click", "text": "Submit", "last": True},
+    # La interfaz sale en el idioma de la cuenta (limo la ve en español: "Enviar clip").
+    {"action": "click", "role": "button", "name": r"^\s*(enviar clip|submit clip|submit post|submit)\s*$"},
+    {"action": "fill", "placeholder": r"link|url|enlace|https", "value": "{post_url}"},
+    {"action": "click", "role": "button", "name": r"^\s*(enviar|submit|enviar clip|submit clip)\s*$", "last": True},
     {"action": "expect_text", "any": ["submitted", "under review", "pending", "enviado", "en revisión"]},
 ]
 
@@ -192,7 +193,7 @@ async def explore(data_dir: Path, url: str, click_text: str | None = None) -> di
         await page.wait_for_timeout(4000)
         await _guard(page)
         if click_text:
-            await _locator(page, {"text": click_text}).click(timeout=10000)
+            await _locator(page, {"role": "button", "name": rf"^\s*{re.escape(click_text)}\s*$"}).click(timeout=10000)
             await page.wait_for_timeout(2500)
         info = await page.evaluate("""() => {
           const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
