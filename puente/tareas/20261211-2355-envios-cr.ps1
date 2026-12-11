@@ -21,7 +21,7 @@ for r in c.execute("select id, account_id, campaign_id, status, url, cr_status, 
 print("== trabajos recientes no terminados o fallidos")
 for r in c.execute("select id, kind, status, attempts, run_after, substr(coalesce(last_error,''),1,200) from jobs where status in ('queued','running','dead','failed') and run_after > datetime('now','-6 hours') order by id desc limit 25"): print(r)
 print("== clips listos por campaña")
-for r in c.execute("select sv.campaign_id, count(*) from clips cl join source_videos sv on sv.id = cl.source_id where cl.status='ready' group by sv.campaign_id"): print(r)
+for r in c.execute("select sv.campaign_id, count(*) from clips cl join sources sv on sv.id = cl.source_id where cl.status='ready' group by sv.campaign_id"): print(r)
 for url in ("https://contentrewards.com/c/submissions", "https://contentrewards.com/c/settings/accounts", "https://contentrewards.com/c/connected-accounts"):
     try:
         t = asyncio.run(read_campaign(s.data_dir, url))["text"]
