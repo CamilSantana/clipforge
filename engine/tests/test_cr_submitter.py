@@ -62,3 +62,27 @@ def test_consent_endpoint_and_flag(client, state):
     assert r.status_code == 200 and r.json()["accept_requirements"] is True
     assert cr.consent_given(state) is True
     assert any(s.get("consent") for s in cr.DEFAULT_STEPS if s["action"] == "check")
+
+
+def test_close_closes_browser_and_releases_lock():
+    import asyncio
+
+    from clipforge.campaigns import cr_submitter as cr
+
+    calls = []
+
+    class _C:
+        async def close(self):
+            calls.append("ctx")
+
+    class _P:
+        async def stop(self):
+            calls.append("pw")
+
+    async def run():
+        await cr._PROFILE_LOCK.acquire()
+        await cr._close(_P(), _C())
+        assert not cr._PROFILE_LOCK.locked()
+
+    asyncio.run(run())
+    assert calls == ["ctx", "pw"]

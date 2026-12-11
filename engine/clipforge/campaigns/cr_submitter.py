@@ -177,7 +177,10 @@ def _kill_stale_edge(data_dir: Path) -> None:
 
 async def _close(pw, ctx) -> None:
     try:
-        await _close(pw, ctx)
+        try:
+            await ctx.close()
+        finally:
+            await pw.stop()
     finally:
         if _PROFILE_LOCK.locked():
             _PROFILE_LOCK.release()
