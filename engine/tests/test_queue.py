@@ -70,3 +70,13 @@ def test_paused_worker_does_nothing(tmp_path):
     worker.paused = True
     q.enqueue("ok")
     assert asyncio.run(worker.run_once()) == 0
+
+
+def test_fixed_failures_do_not_alert(state):
+    from clipforge.storage.models import Job
+    with state.sessions.begin() as db:
+        db.add(Job(kind="cr_briefs", status="dead", last_error="viejo"))
+        db.add(Job(kind="cr_briefs", status="done"))
+        db.add(Job(kind="transcribe", status="dead", last_error="sigue"))
+    assert state.queue.stats()["dead"] == 1
+    assert [j.kind for j in state.queue.open_failures()] == ["transcribe"]

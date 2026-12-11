@@ -387,7 +387,11 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
     def list_jobs(st: StateDep, _: ViewerDep, limit: int = 50) -> list[dict]:
         limit = max(1, min(limit, 200))
         with st.sessions() as db:
-            rows = db.scalars(select(Job).order_by(Job.id.desc()).limit(limit)).all()
+            rows = list(db.scalars(select(Job).order_by(Job.id.desc()).limit(limit)).all())
+            # Los fallos sin resolver van arriba aunque sean antiguos, para verlos sin buscar.
+            seen = {j.id for j in rows}
+            failures = [j for j in st.queue.open_failures() if j.id not in seen]
+            rows = failures + sorted(rows, key=lambda j: (j.status != "dead", -j.id))
             return [{"id": j.id, "kind": j.kind, "resource": j.resource, "status": j.status,
                      "attempts": j.attempts, "last_error": j.last_error, "result": j.result,
                      "created_at": _iso(j.created_at)} for j in rows]

@@ -101,7 +101,24 @@ class JobQueue:
                 job.status, job.run_after = "queued", utcnow() + backoff(job.attempts)
             return job.status
 
+    def open_failures(self, hours: int = 48) -> list[Job]:
+        """Fallos que siguen importando: de las últimas `hours` horas y sin una ejecución posterior
+        correcta del mismo tipo (un fallo ya arreglado no debe seguir encendiendo la alerta)."""
+        since = utcnow() - timedelta(hours=hours)
+        with self._sessions() as db:
+            dead = db.scalars(select(Job).where(Job.status == "dead", Job.created_at >= since)
+                              .order_by(Job.id.desc())).all()
+            last_ok = dict(db.execute(select(Job.kind, func.max(Job.id)).where(Job.status == "done")
+                                      .group_by(Job.kind)).all())
+            out = [j for j in dead if last_ok.get(j.kind, 0) < j.id]
+            for j in out:
+                db.expunge(j)
+            return out
+
     def stats(self) -> dict[str, int]:
         with self._sessions() as db:
             rows = db.execute(select(Job.status, func.count()).group_by(Job.status)).all()
-            return {status: count for status, count in rows}
+        out = {status: count for status, count in rows}
+        out["dead_total"] = out.get("dead", 0)
+        out["dead"] = len(self.open_failures())
+        return out
