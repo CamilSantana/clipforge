@@ -188,6 +188,55 @@ async def joined_campaigns(data_dir: Path) -> set[str]:
         await pw.stop()
 
 
+TAB_WORDS = r"^\s*(recursos|resources|requisitos|requirements|brief|detalles|details|reglas|rules|guidelines|materiales|assets)\s*$"
+
+
+async def read_campaign(data_dir: Path, url: str) -> dict[str, Any]:
+    """Lee (solo lectura) el brief completo y los recursos de una campaña con tu sesión.
+    No pulsa nada que envíe, acepte o se una: solo pestañas de información."""
+    if not host_allowed(url):
+        raise CRError("Solo se leen campañas de Content Rewards/Whop")
+    pw, ctx = await _launch(data_dir, headless=True)
+    try:
+        if not await is_logged_in(ctx):
+            raise CRAuthError("No hay sesión de Content Rewards; inicia sesión en el enviador")
+        page = await ctx.new_page()
+        await page.goto(url, wait_until="domcontentloaded")
+        await page.wait_for_timeout(5000)
+        await _guard(page)
+        texts: list[str] = []
+        links: set[str] = set()
+
+        async def grab() -> None:
+            data = await page.evaluate("""() => {
+              const root = document.querySelector('main') || document.body;
+              const clone = root.cloneNode(true);
+              clone.querySelectorAll('[role=dialog],nav,aside,form,input,textarea').forEach(e => e.remove());
+              return {text: (clone.innerText || '').slice(0, 20000),
+                      links: [...root.querySelectorAll('a[href^="http"]')].map(a => a.href).slice(0, 200)};
+            }""")
+            if data["text"] and data["text"] not in texts:
+                texts.append(data["text"])
+            links.update(h for h in data["links"] if not host_allowed(h))
+
+        await grab()
+        tabs = page.get_by_role("tab", name=re.compile(TAB_WORDS, re.I))
+        for i in range(min(await tabs.count(), 6)):
+            try:
+                await tabs.nth(i).click(timeout=5000)
+                await page.wait_for_timeout(1500)
+                await _guard(page)
+                await grab()
+            except CRError:
+                raise
+            except Exception:  # noqa: BLE001 - una pestaña que no responde no impide leer el resto
+                continue
+        return {"text": "\n\n".join(texts)[:30000], "links": sorted(links)[:200]}
+    finally:
+        await ctx.close()
+        await pw.stop()
+
+
 async def explore(data_dir: Path, url: str, click_text: str | None = None) -> dict[str, Any]:
     """Lista botones, campos y diálogos de una página (sin datos personales) para aprender el formulario."""
     if not host_allowed(url):

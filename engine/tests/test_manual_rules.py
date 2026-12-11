@@ -28,3 +28,45 @@ def test_ack_endpoint_unblocks_and_resets_when_tasks_change(client, state):
     with state.sessions.begin() as db:
         db.get(Campaign, cid).brief_text = "Link in bio. Join our Discord."
     assert client.get(f"/api/campaigns/{cid}").json()["manual_pending"] is True
+
+
+def test_material_links_and_drive_folder():
+    import asyncio
+
+    import httpx
+
+    from clipforge.campaigns import material
+    m = material.material_links("Assets: https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp?usp=sharing and "
+                                "https://drive.google.com/file/d/1ZyXwVuTsRqPoNm/view and https://cdn.x.com/a.mp4.")
+    assert m["folders"] == ["1AbCdEfGhIjKlMnOp"] and len(m["files"]) == 2
+    html = ('<a href="https://drive.google.com/file/d/AAA111aaa222/view?usp=drive_web"><div class="flip-entry-title">clip1.mp4</div></a>'
+            '<a href="https://drive.google.com/file/d/BBB111bbb222/view"><div class="flip-entry-title">brief.pdf</div></a>')
+    http = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=html)))
+    import clipforge.campaigns.material as mm
+    mm.check_public_host = lambda h: None
+    vids = asyncio.run(material.drive_folder_videos("1AbCdEfGhIjKlMnOp", http=http))
+    assert vids == ["https://drive.google.com/file/d/AAA111aaa222/view"]
+
+
+def test_full_brief_read_and_material_scan(state):
+    import asyncio
+
+    from clipforge.campaigns.source_scan import scan
+    from clipforge.campaigns.sync import read_full_briefs
+    from clipforge.storage.models import SourceVideo
+    with state.sessions.begin() as db:
+        db.add(Campaign(source="contentrewards", external_id="u-1", name="BOXABL", joined=True, status="active",
+                        brief_text="Clip the best moments.", rules={}))
+
+    async def reader(data_dir, url):
+        return {"text": "Resources: approved footage below.", "links": ["https://drive.google.com/file/d/1ZyXwVuTsRqPoNm/view"]}
+
+    assert asyncio.run(read_full_briefs(state, None, reader=reader))["read"] == 1
+    with state.sessions() as db:
+        c = db.query(Campaign).one()
+        assert c.rules.get("full_brief") and "drive.google.com" in c.brief_text
+        assert manual_pending(c.rules, c.brief_text) == []  # el material ya está: nada que hacer
+    res = asyncio.run(scan(state, folder_lister=lambda f: []))
+    assert res["added"] == 1
+    with state.sessions() as db:
+        assert db.query(SourceVideo).one().kind == "url"

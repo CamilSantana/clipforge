@@ -215,6 +215,9 @@ def register_campaign_routes(app: FastAPI, state: AppState, ai, mcp, notify) -> 
             else:
                 c.status = "paused" if action == "pause" else "active"
             record(db, device.name, f"campaign.{action}", campaign_id=cid)
+            joined_cr = action == "join" and c.source == "contentrewards"
+        if joined_cr:  # leer ya el brief completo y los recursos con tu sesión
+            st.queue.enqueue("cr_briefs", {}, resource="net", max_attempts=2, priority=60)
         return {"ok": True}
 
     @app.post("/api/campaigns/sync", status_code=202)

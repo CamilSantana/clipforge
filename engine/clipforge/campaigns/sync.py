@@ -211,7 +211,7 @@ async def read_rules(brief: str, ai) -> Rules:
 def rules_diff(old: dict, new: dict) -> list[str]:
     out = []
     for key in sorted(set(old) | set(new)):
-        if key in ("learned", "manual_ack"):
+        if key in ("learned", "manual_ack", "full_brief"):
             continue
         if old.get(key) != new.get(key):
             out.append(f"{key}: {old.get(key)!r} → {new.get(key)!r}")
@@ -232,7 +232,7 @@ async def upsert_campaign(state: AppState, source: str, data: dict, ai, notify=N
     rules = None
     if new_hash and (new_hash != old_hash or force_rules):
         rules = (await read_rules(brief, ai)).to_dict()
-        for keep in ("learned", "manual_ack"):  # el check sigue valiendo si las tareas no cambian (hash)
+        for keep in ("learned", "manual_ack", "full_brief"):  # el check sigue valiendo si las tareas no cambian (hash)
             if old_rules.get(keep):
                 rules[keep] = old_rules[keep]
     elif brief and "source_channels" not in old_rules and old_hash:
@@ -387,15 +387,51 @@ async def sync_contentrewards(state: AppState, ai, notify=None, fetch=None) -> d
                 record(db, "worker", "campaign.excluded", campaign_id=c.id, category=excluded[c.external_id])
             elif c.external_id in listed and c.external_id not in excluded and c.status == "excluded":
                 c.status = "active"  # vuelve si ya no se considera UGC
+    with state.sessions() as db:
+        full = {c.external_id for c in db.scalars(select(Campaign).where(Campaign.source == "contentrewards"))
+                if (c.rules or {}).get("full_brief")}
     for item in items:
         if item.get("excluded"):
             continue
         data = map_campaign(item)
         if data is None:
             continue
+        if data["external_id"] in full:
+            data["brief"] = ""  # ya tenemos el brief completo leído con tu sesión: no se pisa
         _, ch = await upsert_campaign(state, "contentrewards", data, ai, notify)
         seen += 1
         changed += ch
     with state.sessions.begin() as db:
         record(db, "worker", "campaigns.synced", source="contentrewards", campaigns=seen, briefs_changed=changed)
     return {"campaigns": seen, "briefs_changed": changed, "at": datetime.now(UTC).isoformat()}
+
+
+async def read_full_briefs(state: AppState, ai, notify=None, reader=None) -> dict:
+    """Brief completo y recursos (con tu sesión, solo lectura) de las campañas de CR a las que estás unido."""
+    from .cr_submitter import read_campaign
+    reader = reader or read_campaign
+    with state.sessions() as db:
+        camps = [(c.id, c.external_id, c.name, c.url, c.brief_text or "") for c in db.scalars(
+            select(Campaign).where(Campaign.source == "contentrewards", Campaign.joined.is_(True),
+                                   Campaign.status == "active"))]
+    done = 0
+    for cid, ext, name, url, old in camps:
+        from .cr_submitter import CRAuthError, CRError
+        try:
+            page = await reader(state.settings.data_dir, url or f"https://contentrewards.com/c/campaigns/{ext}")
+        except CRAuthError:
+            raise
+        except CRError:
+            continue
+        text = (page.get("text") or "").strip()
+        if not text:
+            continue
+        links = "\n".join(page.get("links") or [])
+        brief = f"{text}\n\nEnlaces:\n{links}" if links else text
+        await upsert_campaign(state, "contentrewards", {"external_id": ext, "name": name, "brief": brief}, ai, notify)
+        with state.sessions.begin() as db:
+            c = db.get(Campaign, cid)
+            c.rules = {**(c.rules or {}), "full_brief": True}
+            record(db, "worker", "campaign.full_brief", campaign_id=cid, links=len(page.get("links") or []))
+        done += 1
+    return {"read": done}

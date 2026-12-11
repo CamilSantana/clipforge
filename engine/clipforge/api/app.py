@@ -178,6 +178,16 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
 
     state.worker.register("sources_scan", sources_scan)
 
+    from ..campaigns.sync import read_full_briefs as _read_full
+
+    async def cr_briefs(_: dict) -> dict:
+        res = await _read_full(state, ai, notifier.send)
+        if res["read"]:
+            state.queue.enqueue("sources_scan", {}, resource="net", max_attempts=2, priority=120)
+        return res
+
+    state.worker.register("cr_briefs", cr_briefs)
+
     async def backup_job(_: dict) -> dict:
         with state.sessions() as db:
             key = get_secret(db, state.vault, "app:backup", "key")
@@ -192,13 +202,16 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
         # Respaldo diario: si el último tiene más de 24 h, encola otro.
         # Campañas cada 30 min (si Clipeamos está conectado); tendencias cada 12 h.
         import time as _time
-        last_sync = last_trends = last_auto = last_scan = 0.0
+        last_sync = last_trends = last_auto = last_scan = last_full = 0.0
         while True:
             now = _time.time()
             pending_kinds = {j.kind for j in _pending_jobs()}
             if now - last_sync >= 1800 and "campaigns_sync" not in pending_kinds:
                 state.queue.enqueue("campaigns_sync", {}, resource="net", max_attempts=3)
                 last_sync = now
+            if now - last_full >= 10800 and "cr_briefs" not in pending_kinds:
+                state.queue.enqueue("cr_briefs", {}, resource="net", max_attempts=2, priority=110)
+                last_full = now
             if now - last_scan >= 3600 and "sources_scan" not in pending_kinds:
                 state.queue.enqueue("sources_scan", {}, resource="net", max_attempts=2, priority=120)
                 last_scan = now
@@ -307,6 +320,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
                     c.joined = True
                     changed.append(c.name)
             record(db, device.name, "cr.joined_synced", found=len(ids), newly_joined=len(changed))
+        state.queue.enqueue("cr_briefs", {}, resource="net", max_attempts=2, priority=60)
         return {"found": len(ids), "newly_joined": changed}
 
     @app.post("/api/cr/consent")

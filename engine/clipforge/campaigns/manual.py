@@ -44,7 +44,9 @@ def manual_rules(rules: dict | None, brief: str, joined_material: bool = False) 
         if re.search(pat, low, re.I) and task not in out:
             out.append(task)
     # Sin canales autorizados ni enlaces de material: no hay de dónde sacar clips.
-    has_source = bool(rules.get("source_channels")) or "drive.google" in low or "dropbox.com" in low
+    from .material import material_links
+    mat = material_links(brief or "")
+    has_source = bool(rules.get("source_channels")) or bool(mat["files"] or mat["folders"])
     if not has_source and not joined_material:
         task = "Pasar el material de la campaña a ClipForge (bandeja o enlace), si no está en un canal del brief."
         if task not in out:
