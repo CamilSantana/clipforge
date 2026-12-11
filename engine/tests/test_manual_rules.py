@@ -160,7 +160,7 @@ def test_drive_subfolders_and_google_doc_links():
             return httpx.Response(200, text=pages.get(req.url.params["id"], ""))
         if "/export" in req.url.path:
             return httpx.Response(200, headers={"content-type": "text/html"}, text=(
-                '<html><style>p{}</style><p>Footage: Approved folder only <a href="https://www.google.com/url?q='
+                '<html><style>p{}</style><p><span>F</span><span>ootage: Approved folder only </span><a href="https://www.google.com/url?q='
                 'https://drive.google.com/drive/folders/ROOT000000&amp;sa=D">HERE</a></p><p>#cmas</p></html>'))
         return httpx.Response(404)
 

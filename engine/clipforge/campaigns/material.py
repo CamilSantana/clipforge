@@ -101,7 +101,8 @@ async def google_doc(doc_id: str, http: httpx.AsyncClient | None = None) -> dict
         if href.startswith("https://") and href not in links:
             links.append(href)
     text = re.sub(r"<(?:br|/p|/li|/h\d|/tr)[^>]*>", "\n", body, flags=re.I)
-    text = _html.unescape(re.sub(r"<style.*?</style>|<[^>]+>", " ", text, flags=re.S | re.I))
+    # Las etiquetas en línea (span) se quitan sin espacio: Docs parte palabras en varios span ("T" + "he").
+    text = _html.unescape(re.sub(r"<style.*?</style>|<[^>]+>", "", text, flags=re.S | re.I))
     text = re.sub(r"[ \t\xa0]+", " ", text)
     text = re.sub(r"\n\s*\n+", "\n", text).strip()
     return {"text": text[:15000], "links": links[:60]}

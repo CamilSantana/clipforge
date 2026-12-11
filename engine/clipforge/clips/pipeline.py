@@ -15,7 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..audit import record
 from ..jobs.worker import PermanentError
@@ -228,8 +228,11 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
                 camp = db.get(Campaign, src.campaign_id)
                 lines = scoring.screen_text_lines(camp.brief_text if camp else "")
                 camp_name = camp.name if camp else ""
+                # Rotación por campaña (no por video), para no repetir la misma frase en todos los clips.
+                used = db.scalar(select(func.count(Clip.id)).join(SourceVideo, SourceVideo.id == Clip.source_id)
+                                 .where(SourceVideo.campaign_id == src.campaign_id)) or 0
             for n, c in enumerate(cands):
-                line = lines[n % len(lines)] if lines else ""
+                line = lines[(used + n) % len(lines)] if lines else ""
                 c.detail = {**c.detail, "screen_text": line}
                 c.text = line
                 c.title_override = (f"{line} | {camp_name}" if line else camp_name)[:100]

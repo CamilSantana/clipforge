@@ -289,6 +289,6 @@ def test_screen_text_skips_instructions_from_real_doc():
              "The british invasion of nashville was not on my 2026 bingo card 😭\n"
              "The way their voices blend live 😭\nCAPTIONS & TAGGING\n")
     lines = screen_text_lines(brief)
-    assert lines[:2] == ["british invasion of Nashville",
-                         "the british invasion of nashville was not on my 2026 bingo card 😭"]
+    assert lines[:2] == ["the british invasion of nashville was not on my 2026 bingo card 😭",
+                         "the way their voices blend live 😭"]
     assert not any("bank" in l or "audio" in l for l in lines)

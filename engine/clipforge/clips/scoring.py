@@ -190,7 +190,8 @@ def screen_text_lines(brief: str, limit: int = 12) -> list[str]:
         if line.isupper() and len(line) > 3 and out:  # siguiente sección (CAPTIONS & TAGGING...)
             break
         if 15 <= len(line) <= 90 and not line.isupper() and not re.search(r"https?://|#\w", line) \
-                and not instr.search(line) and not re.match(r"(?i)(angle|\d+\s*[.·)])", line):
+                and not instr.search(line) and not re.match(r"(?i)(angle|\d+\s*[.·)])", line) \
+                and len(line.split()) >= 5:  # los títulos de ángulo ("Even better live") no son frases
             out.append(line[0].lower() + line[1:] if line[:2] != line[:2].upper() else line)
         if len(out) >= limit:
             break
