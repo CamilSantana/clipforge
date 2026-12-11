@@ -148,12 +148,31 @@ async def _launch(data_dir: Path, *, headless: bool):
             except Exception:  # noqa: BLE001 - perfil aún bloqueado por un Edge que se está cerrando
                 if attempt == 2:
                     raise
+                if attempt == 1:
+                    await asyncio.to_thread(_kill_stale_edge, data_dir)
                 await asyncio.sleep(5)
     except BaseException:
         if pw is not None:
             await pw.stop()
         _PROFILE_LOCK.release()
         raise
+
+
+def _kill_stale_edge(data_dir: Path) -> None:
+    """Cierra solo los Edge que ClipForge abrió con SU perfil (quedaron colgados y bloquean el perfil)."""
+    import subprocess
+    import sys
+    if sys.platform != "win32":
+        return
+    prof = str(profile_dir(data_dir)).replace("'", "''")
+    cmd = ("Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -like "
+           f"'*{prof}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}")
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=30,
+                       capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        log.warning("Cerrados Edge colgados del perfil de Content Rewards")
+    except Exception:  # noqa: BLE001
+        log.exception("No se pudieron cerrar los Edge colgados")
 
 
 async def _close(pw, ctx) -> None:

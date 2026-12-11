@@ -310,24 +310,13 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
                 "profile": _cr.profile_dir(settings.data_dir).exists(),
                 "steps_custom": _cr.steps_path(settings.data_dir).exists()}
 
-    @app.post("/api/cr/sync-joined")
-    async def cr_sync_joined(device: AdminDep) -> dict:
-        """Marca como unidas las campañas de Content Rewards que aparecen en 'Mis campañas'."""
-        try:
-            ids = await _cr.joined_campaigns(settings.data_dir)
-            detected = await _detect_joined(state)
-        except _cr.CRError as exc:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-        from ..storage.models import Campaign as _Campaign
-        changed = []
+    @app.post("/api/cr/sync-joined", status_code=202)
+    def cr_sync_joined(device: AdminDep) -> dict:
+        """Busca en segundo plano las campañas a las que te uniste en CR y lee su material."""
+        job = state.queue.enqueue("cr_briefs", {}, resource="net", max_attempts=2, priority=60)
         with state.sessions.begin() as db:
-            for c in db.scalars(select(_Campaign).where(_Campaign.source == "contentrewards")):
-                if c.external_id in ids and not c.joined:
-                    c.joined = True
-                    changed.append(c.name)
-            record(db, device.name, "cr.joined_synced", found=len(ids), newly_joined=len(changed))
-        state.queue.enqueue("cr_briefs", {}, resource="net", max_attempts=2, priority=60)
-        return {"found": len(ids), "newly_joined": changed + detected}
+            record(db, device.name, "cr.joined_sync_requested", job_id=job)
+        return {"job_id": job}
 
     @app.post("/api/cr/consent")
     def cr_consent(body: CRConsentIn, device: AdminDep) -> dict:
