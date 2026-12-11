@@ -277,3 +277,18 @@ def test_screen_text_in_subtitles():
     from clipforge.clips.templates import get_template
     ass = build_ass([], get_template("blur"), "this collab sounds even better live", 12.0)
     assert "Top" in ass and "THIS COLLAB" not in ass and "this collab sounds even better live" in ass
+
+
+def test_screen_text_skips_instructions_from_real_doc():
+    from clipforge.clips.scoring import screen_text_lines
+    brief = ("WHAT TO DO\n1. Download the performance from the approved folder.\n"
+             "3. Add on screen text from the bank below, or write your own in the same voice.\n"
+             "4. Keep the live audio. No added music.\n"
+             "ON SCREEN TEXT REQUIRED\nEvery clip needs text. Lowercase, short, one idea per line.\n"
+             "ANGLE\nEXAMPLE LINES\nBritish invasion of Nashville\n"
+             "The british invasion of nashville was not on my 2026 bingo card 😭\n"
+             "The way their voices blend live 😭\nCAPTIONS & TAGGING\n")
+    lines = screen_text_lines(brief)
+    assert lines[:2] == ["british invasion of Nashville",
+                         "the british invasion of nashville was not on my 2026 bingo card 😭"]
+    assert not any("bank" in l or "audio" in l for l in lines)

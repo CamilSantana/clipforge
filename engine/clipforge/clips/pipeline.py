@@ -9,6 +9,7 @@ Todo lo pesado corre en hilos (asyncio.to_thread) para no congelar la API.
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 from datetime import timedelta
 from pathlib import Path
@@ -210,7 +211,14 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
         from ..learning import learned_weights
         cands = scoring.find_candidates(sig, tr, min_len=tpl.min_len, max_len=tpl.max_len, max_clips=max_clips,
                                         learned=learned_weights(state))
-        if not cands and src.campaign_id:
+        brief_now = ""
+        if src.campaign_id:
+            with state.sessions() as db:
+                camp0 = db.get(Campaign, src.campaign_id)
+                brief_now = (camp0.brief_text or "") if camp0 else ""
+        music = bool(src.campaign_id) and bool(re.search(
+            r"live performance|concert|keep the (?:original )?live audio|music video|actuaci[oó]n en vivo", brief_now, re.I))
+        if src.campaign_id and (music or not cands):
             # Música / actuación en vivo o videos cortos de la campaña: modo música.
             min_len = float((rules or {}).get("min_duration") or 8)
             cands = scoring.music_candidates(sig, tr.duration or float(src.duration or 0), min_len=max(min_len, 8),
@@ -255,8 +263,10 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
             clips = list(db.scalars(select(Clip).where(Clip.source_id == sid, Clip.status == "candidate")))
         ai_used = False
         if await ai.available(ai.text_model):
-            items = [{"id": c.id, "text": c.text, "score": c.score} for c in clips]
-            got = await ai.titles_and_rerank(items, src.language or "es")
+            # Modo música: el título sale del texto en pantalla y la campaña; la IA no lo reescribe.
+            items = [{"id": c.id, "text": c.text, "score": c.score} for c in clips
+                     if not (c.score_detail or {}).get("modo")]
+            got = await ai.titles_and_rerank(items, src.language or "es") if items else {}
             ai_used = bool(got)
             with state.sessions.begin() as db:
                 for c in clips:

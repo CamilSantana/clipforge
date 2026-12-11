@@ -176,9 +176,12 @@ def screen_text_lines(brief: str, limit: int = 12) -> list[str]:
     "on screen text"...). La campaña dice usarlas o escribir otras parecidas."""
     import re
     low = brief or ""
-    m = re.search(r"(?:example lines|on[- ]screen text|text bank|texto en pantalla)", low, re.I)
+    m = (re.search(r"example lines|text bank|frases de ejemplo", low, re.I)
+         or re.search(r"on[- ]screen text\s+required|texto en pantalla", low, re.I))
     if not m:
         return []
+    instr = re.compile(r"\b(?:bank|write your own|post|submit|views|every clip|use these|lowercase|caption|"
+                       r"hashtag|download|approved folder|must|required|don.t|do not|keep the)\b", re.I)
     out: list[str] = []
     for raw in low[m.end():m.end() + 4000].splitlines():
         line = raw.strip(" \t•-·")
@@ -187,7 +190,7 @@ def screen_text_lines(brief: str, limit: int = 12) -> list[str]:
         if line.isupper() and len(line) > 3 and out:  # siguiente sección (CAPTIONS & TAGGING...)
             break
         if 15 <= len(line) <= 90 and not line.isupper() and not re.search(r"https?://|#\w", line) \
-                and not re.match(r"(?i)(angle|every clip|use these|lowercase)", line):
+                and not instr.search(line) and not re.match(r"(?i)(angle|\d+\s*[.·)])", line):
             out.append(line[0].lower() + line[1:] if line[:2] != line[:2].upper() else line)
         if len(out) >= limit:
             break
