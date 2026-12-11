@@ -48,3 +48,8 @@ def test_handler_simulates_in_dry_run_and_skips_others(state):
         assert db.get(Publication, pid).cr_status == "ensayo"
     pid2 = _seed(state, joined=False, n=2)
     assert "skipped" in asyncio.run(cr.make_cr_handler(state)({"publication_id": pid2}))
+
+
+def test_explore_endpoint_validates_host(client):
+    r = client.post("/api/cr/explore", json={"url": "https://evil.com/"})
+    assert r.status_code == 400

@@ -54,6 +54,11 @@ class ClientIn(BaseModel):
     config_id: str = Field(default="", max_length=40, pattern=r"^[0-9]*$")
 
 
+class CRExploreIn(BaseModel):
+    url: str = Field(max_length=500)
+    click_text: str | None = Field(default=None, max_length=60)
+
+
 class TelegramIn(BaseModel):
     bot_token: str = Field(min_length=20, max_length=100)
     chat_id: str = Field(min_length=1, max_length=20)
@@ -271,10 +276,6 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
         return {"login_window_open": bool(task and not task.done()),
                 "profile": _cr.profile_dir(settings.data_dir).exists(),
                 "steps_custom": _cr.steps_path(settings.data_dir).exists()}
-
-    class CRExploreIn(BaseModel):
-        url: str = Field(max_length=500)
-        click_text: str | None = Field(default=None, max_length=60)
 
     @app.post("/api/cr/explore")
     async def cr_explore(body: CRExploreIn, _: AdminDep) -> dict:
