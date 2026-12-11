@@ -53,3 +53,12 @@ def test_handler_simulates_in_dry_run_and_skips_others(state):
 def test_explore_endpoint_validates_host(client):
     r = client.post("/api/cr/explore", json={"url": "https://evil.com/"})
     assert r.status_code == 400
+
+
+def test_consent_endpoint_and_flag(client, state):
+    from clipforge.campaigns import cr_submitter as cr
+    assert cr.consent_given(state) is False
+    r = client.post("/api/cr/consent", json={"accept_requirements": True})
+    assert r.status_code == 200 and r.json()["accept_requirements"] is True
+    assert cr.consent_given(state) is True
+    assert any(s.get("consent") for s in cr.DEFAULT_STEPS if s["action"] == "check")

@@ -38,14 +38,20 @@ DEFAULT_STEPS: list[dict[str, Any]] = [
     {"action": "goto", "url": "{campaign_url}"},
     # La interfaz sale en el idioma de la cuenta (limo la ve en español: "Enviar clip").
     {"action": "click", "role": "button", "name": r"^\s*(enviar clip|submit clip|submit post|submit)\s*$"},
-    {"action": "fill", "placeholder": r"link|url|enlace|https", "value": "{post_url}"},
-    {"action": "click", "role": "button", "name": r"^\s*(enviar|submit|enviar clip|submit clip)\s*$", "last": True},
+    {"action": "fill", "placeholder": r"pega un enlace|paste a link|link|url|enlace", "value": "{post_url}"},
+    # Casilla "He leído los requisitos y acepto…": solo se marca si limo dio su permiso en ClipForge.
+    {"action": "check", "css": "[role=dialog] input[type=checkbox]", "consent": True},
+    {"action": "click", "role": "button", "name": r"^\s*(enviar clip|submit clip|enviar|submit)\s*$", "last": True},
     {"action": "expect_text", "any": ["submitted", "under review", "pending", "enviado", "en revisión"]},
 ]
 
 
 class CRError(RuntimeError):
     pass
+
+
+class CRConsentError(CRError):
+    """El formulario pide aceptar requisitos y limo no ha dado permiso para hacerlo en su nombre."""
 
 
 class CRAuthError(CRError):
@@ -218,7 +224,7 @@ async def explore(data_dir: Path, url: str, click_text: str | None = None) -> di
 
 
 async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str = "",
-                 steps: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                 steps: list[dict[str, Any]] | None = None, accept_requirements: bool = False) -> dict[str, Any]:
     if not host_allowed(campaign_url):
         raise CRError("La campaña no es de Content Rewards")
     ctx_vars = {"campaign_url": campaign_url, "post_url": post_url, "caption": caption}
@@ -240,6 +246,10 @@ async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str 
                 await page.wait_for_timeout(1500)
             elif action == "fill":
                 await _locator(page, step).fill(render(step["value"], ctx_vars), timeout=15000)
+            elif action == "check":
+                if step.get("consent") and not accept_requirements:
+                    raise CRConsentError("Content Rewards pide aceptar los requisitos y no hay permiso para hacerlo")
+                await _locator(page, step).check(timeout=15000)
             elif action == "expect_text":
                 await page.wait_for_timeout(2500)
                 body = (await page.inner_text("body")).lower()
@@ -250,6 +260,27 @@ async def submit(data_dir: Path, campaign_url: str, post_url: str, caption: str 
     finally:
         await ctx.close()
         await pw.stop()
+
+
+CONSENT_FILE = "cr-consent.json"
+
+
+def consent_given(state) -> bool:
+    """limo autoriza marcar "He leído los requisitos y acepto…" en cada envío (POST /api/cr/consent)."""
+    import json
+    f = Path(state.settings.data_dir) / CONSENT_FILE
+    try:
+        return json.loads(f.read_text(encoding="utf-8")).get("accept_requirements") is True
+    except (OSError, ValueError):
+        return False
+
+
+def set_consent(state, value: bool, who: str) -> None:
+    import json
+    from datetime import UTC, datetime
+    f = Path(state.settings.data_dir) / CONSENT_FILE
+    f.write_text(json.dumps({"accept_requirements": bool(value), "by": who,
+                             "at": datetime.now(UTC).isoformat()}), encoding="utf-8")
 
 
 def make_cr_handler(state, notify=None):
@@ -281,8 +312,9 @@ def make_cr_handler(state, notify=None):
             raise PermanentError("Pasaron más de 30 minutos desde la publicación")
         campaign_url = camp.url or f"https://contentrewards.com/c/campaigns/{camp.external_id}"
         try:
-            out = await submit(state.settings.data_dir, campaign_url, pub.url, pub.description or "")
-        except (CRAuthError, CRCaptchaError) as exc:
+            out = await submit(state.settings.data_dir, campaign_url, pub.url, pub.description or "",
+                               accept_requirements=consent_given(state))
+        except (CRAuthError, CRCaptchaError, CRConsentError) as exc:
             with state.sessions.begin() as db:
                 db.get(Publication, pid).cr_status = "detenido"
                 record(db, "worker", "cr.stopped", publication_id=pid, reason=str(exc))

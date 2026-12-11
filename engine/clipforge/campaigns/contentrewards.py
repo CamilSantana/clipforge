@@ -106,11 +106,12 @@ def to_campaign(obj: dict) -> dict | None:
         spent = round(total - _num(obj["availableBudgetRaw"]), 2)
     if obj.get("type") not in (None, "cpm"):  # solo campañas que pagan por vistas
         return None
+    # "category" de CR es el tema (gaming, música...), no el tipo: no sirve para filtrar.
+    # Fuera solo lo que es claramente UGC/slideshow y no se presenta como clipping.
     category = str(_first(obj, "category", "group") or "").lower()
-    if category and "clip" not in category:
-        # UGC, música, etc.: ClipForge solo trabaja campañas de clipping. Se devuelve marcada
-        # para que la sincronización pueda sacar de juego una que ya estuviera guardada.
-        return {"id": str(cid), "title": str(name), "excluded": category}
+    kind_text = f"{category} {name}".lower()
+    if re.search(r"\bugc\b|slideshow|carrusel|carousel", kind_text) and "clip" not in str(name).lower():
+        return {"id": str(cid), "title": str(name), "excluded": category or "ugc"}
     platforms = _first(obj, "platforms", "allowedPlatforms") or []
     if isinstance(platforms, str):
         platforms = re.split(r"[,/|]", platforms)

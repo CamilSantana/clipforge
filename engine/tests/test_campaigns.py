@@ -293,11 +293,12 @@ def test_contentrewards_only_clipping(state):
     from clipforge.campaigns.sync import sync_contentrewards
     base = {"type": "cpm", "payoutSortRaw": 1.0, "platforms": ["youtube"]}
     clip = to_campaign({**base, "id": "c1", "title": "Clip podcast", "category": "clipping"})
-    ugc = to_campaign({**base, "id": "u1", "title": "Split-Screen UGC", "category": "ugc"})
-    assert "excluded" not in clip and ugc["excluded"] == "ugc"
+    ugc = to_campaign({**base, "id": "u1", "title": "Split-Screen UGC", "category": "lifestyle"})
+    assert "excluded" not in to_campaign({**base, "id": "g1", "title": "Overwatch", "category": "gaming"})
+    assert "excluded" not in clip and ugc["excluded"] == "lifestyle"
 
     async def first():
-        return [clip, to_campaign({**base, "id": "u1", "title": "Split-Screen UGC"})]  # antes sin categoría
+        return [clip, to_campaign({**base, "id": "u1", "title": "Split-Screen"})]  # guardada antes del filtro
 
     async def second():
         return [clip, ugc]

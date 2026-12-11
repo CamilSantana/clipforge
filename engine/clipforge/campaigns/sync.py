@@ -371,13 +371,13 @@ async def sync_contentrewards(state: AppState, ai, notify=None, fetch=None) -> d
     items = await (fetch or fetch_campaigns)()
     seen, changed = 0, 0
     excluded = {str(i["id"]): i["excluded"] for i in items if i.get("excluded")}
-    if excluded:
-        with state.sessions.begin() as db:
-            for c in db.scalars(select(Campaign).where(Campaign.source == "contentrewards",
-                                                       Campaign.external_id.in_(list(excluded)))):
-                if c.status != "excluded":
-                    c.status = "excluded"
-                    record(db, "worker", "campaign.excluded", campaign_id=c.id, category=excluded[c.external_id])
+    with state.sessions.begin() as db:
+        for c in db.scalars(select(Campaign).where(Campaign.source == "contentrewards")):
+            if c.external_id in excluded and c.status != "excluded":
+                c.status = "excluded"
+                record(db, "worker", "campaign.excluded", campaign_id=c.id, category=excluded[c.external_id])
+            elif c.external_id not in excluded and c.status == "excluded":
+                c.status = "active"  # vuelve si ya no se considera UGC
     for item in items:
         if item.get("excluded"):
             continue

@@ -59,6 +59,10 @@ class CRExploreIn(BaseModel):
     click_text: str | None = Field(default=None, max_length=60)
 
 
+class CRConsentIn(BaseModel):
+    accept_requirements: bool
+
+
 class TelegramIn(BaseModel):
     bot_token: str = Field(min_length=20, max_length=100)
     chat_id: str = Field(min_length=1, max_length=20)
@@ -304,6 +308,13 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
                     changed.append(c.name)
             record(db, device.name, "cr.joined_synced", found=len(ids), newly_joined=len(changed))
         return {"found": len(ids), "newly_joined": changed}
+
+    @app.post("/api/cr/consent")
+    def cr_consent(body: CRConsentIn, device: AdminDep) -> dict:
+        _cr.set_consent(state, body.accept_requirements, device.name)
+        with state.sessions.begin() as db:
+            record(db, device.name, "cr.consent", accept=body.accept_requirements)
+        return {"accept_requirements": _cr.consent_given(state)}
 
     @app.post("/api/cr/explore")
     async def cr_explore(body: CRExploreIn, _: AdminDep) -> dict:
