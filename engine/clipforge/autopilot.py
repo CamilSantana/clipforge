@@ -191,6 +191,8 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
         for p in db.scalars(select(Publication).where(Publication.clip_id.is_not(None),
                                                       Publication.status != "failed")):
             taken.setdefault(p.clip_id, []).append(p.account_id)
+        from .campaigns.topics import account_accepts
+        assigned = {a.topic for a in accounts if a.topic}
         for acc in accounts:
             if not publisher_ready(state, acc.platform) and not state.settings.dry_run:
                 continue  # p. ej. Instagram hasta tener el hosting temporal en R2
@@ -229,13 +231,18 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
                     v = camps.get(cid)
                     return bool(v and v["campaign"].joined and not manual_pending(
                         v["campaign"].rules, v["campaign"].brief_text or "", has_material=has_material))
+                def _topic_ok(cid: int) -> bool:  # cada canal solo publica campañas de su tema
+                    v = camps.get(cid)
+                    return bool(v) and account_accepts(acc.topic, v["campaign"].topic, assigned)
                 if src and src.campaign_id:
-                    if not _ready(src.campaign_id, has_material=True):
+                    if not _ready(src.campaign_id, has_material=True) or not _topic_ok(src.campaign_id):
                         continue  # el material es de esa campaña: espera a que esté lista
                     options = [src.campaign_id]
                 else:
-                    options = [cid for cid, v in camps.items() if _ready(cid)
+                    options = [cid for cid, v in camps.items() if _ready(cid) and _topic_ok(cid)
                                and acc.platform in (v["campaign"].platforms or [])]
+                    if acc.topic and not options:
+                        continue  # un canal con tema no publica clips sueltos de otros temas
                 for cid in options or [None]:
                     value_campaign = 0.01  # sin campaña: vale por el crecimiento de la cuenta
                     title, description = title_variant(clip.title, len(owners)), ""

@@ -32,6 +32,7 @@ KEYS = {
     "platforms": ["platforms", "plataformas", "allowed_platforms", "networks", "redes"],
     "cpm": ["cpm", "rate", "rate_per_1000", "cpm_usd", "pago_por_mil", "payout_per_1000"],
     "language": ["language", "idioma", "lang"],
+    "category": ["category", "categoria", "categoría", "tema", "topic"],
 }
 PLATFORM_ALIASES = {"youtube": "youtube", "yt": "youtube", "shorts": "youtube", "youtube shorts": "youtube",
                     "instagram": "instagram", "ig": "instagram", "reels": "instagram", "tiktok": "tiktok",
@@ -151,6 +152,7 @@ def map_campaign(item: dict) -> dict | None:
         "min_views": int(number(pick(item, "min_views")) or 0) or None,
         "brief": str(brief or "")[:20000], "deadline": deadline, "url": pick(item, "url"),
         "language": (str(pick(item, "language"))[:2].lower() if pick(item, "language") else None),
+        "category": str(pick(item, "category") or "")[:40] or None,
     }
 
 
@@ -222,6 +224,7 @@ async def upsert_campaign(state: AppState, source: str, data: dict, ai, notify=N
                           force_rules: bool = False) -> tuple[int, bool]:
     """Crea o actualiza una campaña. Devuelve (id, brief_cambió)."""
     brief = data.pop("brief", "") or ""
+    category = data.pop("category", None)
     new_hash = brief_hash(brief) if brief else None
     with state.sessions() as db:
         camp = db.scalar(select(Campaign).where(Campaign.source == source,
@@ -253,6 +256,11 @@ async def upsert_campaign(state: AppState, source: str, data: dict, ai, notify=N
             camp.updated_at = utcnow()
         if rules is not None:
             camp.brief_text, camp.brief_hash, camp.rules = brief, new_hash, rules
+        if category:
+            camp.raw = {**(camp.raw or {}), "category": category}
+        if (camp.topic is None or rules is not None or category) and not (camp.raw or {}).get("topic_manual"):
+            from .topics import campaign_topic
+            camp.topic = campaign_topic(camp.name, (camp.raw or {}).get("category"), camp.brief_text or brief)
         db.flush()
         if camp.budget_spent is not None:
             db.add(BudgetSnapshot(campaign_id=camp.id, spent=camp.budget_spent))

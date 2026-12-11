@@ -28,6 +28,8 @@ class AccountSettingsIn(BaseModel):
     min_gap_minutes: int | None = Field(default=None, ge=30, le=1440)
     autopilot: bool | None = None
     language: Literal["es", "en"] | None = None
+    topic: Literal["gaming", "streamers", "music", "sports", "film", "business", "tech", "anime", "general",
+                   "none"] | None = None
 
 
 def register_autopilot_routes(app: FastAPI, state: AppState) -> None:
@@ -45,11 +47,13 @@ def register_autopilot_routes(app: FastAPI, state: AppState) -> None:
                       for p, a in rows]
             accounts = [{"id": a.id, "handle": a.handle, "platform": a.platform, "language": a.language,
                          "daily_cap": a.daily_cap, "cap_today": autopilot.warmup_cap(a, config, now),
-                         "min_gap_minutes": a.min_gap_minutes, "autopilot": a.autopilot, "status": a.status}
+                         "min_gap_minutes": a.min_gap_minutes, "autopilot": a.autopilot, "status": a.status,
+                         "topic": a.topic}
                         for a in db.scalars(select(Account))]
             ready = db.scalar(select(Clip.id).where(Clip.status == "ready").limit(1)) is not None
         preview = [{**d, "slot": d["slot"].isoformat()} for d in autopilot.plan(st, now, config)]
-        return {"config": config, "dry_run": st.settings.dry_run, "brake": [b for b in brake.split("; ") if b],
+        from ..campaigns.topics import TOPICS
+        return {"topics": TOPICS, "config": config, "dry_run": st.settings.dry_run, "brake": [b for b in brake.split("; ") if b],
                 "agenda": agenda, "accounts": accounts, "preview": preview, "has_ready": ready,
                 "golden_hours": autopilot.GOLDEN, "audience_tz": autopilot.AUDIENCE_TZ}
 
@@ -71,7 +75,7 @@ def register_autopilot_routes(app: FastAPI, state: AppState) -> None:
             if acc is None:
                 raise HTTPException(404, "Cuenta inexistente")
             for k, v in body.model_dump(exclude_none=True).items():
-                setattr(acc, k, v)
+                setattr(acc, k, None if (k == "topic" and v == "none") else v)
             record(db, device.name, "account.settings", account_id=aid, **body.model_dump(exclude_none=True))
         return {"ok": True}
 

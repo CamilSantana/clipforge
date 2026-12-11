@@ -369,7 +369,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
         with st.sessions() as db:
             return [
                 {"id": a.id, "platform": a.platform, "handle": a.handle, "language": a.language,
-                 "status": a.status, "daily_cap": a.daily_cap}
+                 "status": a.status, "daily_cap": a.daily_cap, "topic": a.topic}
                 for a in db.scalars(select(Account).order_by(Account.id))
             ]
 

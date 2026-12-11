@@ -43,6 +43,10 @@ class BriefIn(BaseModel):
     brief: str = Field(min_length=1, max_length=20000)
 
 
+class TopicIn(BaseModel):
+    topic: str = Field(max_length=16)
+
+
 class ManualAckIn(BaseModel):
     done: bool
 
@@ -81,6 +85,7 @@ def campaign_dict(c: Campaign, rank: dict | None = None, full: bool = False) -> 
     d = {"id": c.id, "source": c.source, "name": c.name, "url": c.url, "status": c.status, "joined": c.joined,
          "platforms": c.platforms, "cpm": c.cpm, "max_per_clip": c.max_per_clip, "min_views": c.min_views,
          "budget_total": c.budget_total, "budget_spent": c.budget_spent, "language": c.language,
+         "topic": c.topic,
          "deadline": _iso(c.deadline), "updated_at": _iso(c.updated_at), "rules": c.rules, "rank": rank}
     tasks = manual_rules(c.rules, c.brief_text or "")
     d["manual_rules"] = tasks
@@ -151,6 +156,20 @@ def register_campaign_routes(app: FastAPI, state: AppState, ai, mcp, notify) -> 
         with st.sessions.begin() as db:
             record(db, device.name, "campaign.brief_set", campaign_id=cid)
             return {"rules": db.get(Campaign, cid).rules}
+
+    @app.post("/api/campaigns/{cid}/topic")
+    def set_topic(cid: int, body: TopicIn, st: StateDep, device: AdminDep) -> dict:
+        from ..campaigns.topics import TOPICS
+        if body.topic not in TOPICS:
+            raise HTTPException(422, "Tema desconocido")
+        with st.sessions.begin() as db:
+            c = db.get(Campaign, cid)
+            if c is None:
+                raise HTTPException(404, "Campaña inexistente")
+            c.topic = body.topic
+            c.raw = {**(c.raw or {}), "topic_manual": True}
+            record(db, device.name, "campaign.topic", campaign_id=cid, topic=body.topic)
+        return {"ok": True, "topic": body.topic}
 
     @app.post("/api/campaigns/{cid}/manual-ack")
     def manual_ack(cid: int, body: ManualAckIn, st: StateDep, device: AdminDep) -> dict:

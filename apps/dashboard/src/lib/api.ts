@@ -98,7 +98,7 @@ export type CampaignRow = {
   id: number; source: string; name: string; url: string | null; status: string; joined: boolean;
   platforms: string[]; cpm: Record<string, number>; max_per_clip: number | null; min_views: number | null;
   budget_total: number | null; budget_spent: number | null; language: string | null; deadline: string | null;
-  updated_at: string; rules: CampaignRules; rank: CampaignRank | null;
+  updated_at: string; rules: CampaignRules; rank: CampaignRank | null; topic?: string | null;
   manual_rules?: string[]; manual_pending?: boolean;
 };
 export type CampaignDetail = CampaignRow & { brief: string; rejections: { reason: string; rule: string | null; at: string; clip_id: number | null }[] };
@@ -113,7 +113,8 @@ export type AutopilotData = {
   agenda: { id: number; title: string; account: string; platform: string; status: string; scheduled_at: string | null;
     campaign_id: number | null; clip_id: number | null; verified: string | null; url: string | null }[];
   accounts: { id: number; handle: string; platform: string; language: string; daily_cap: number; cap_today: number;
-    min_gap_minutes: number; autopilot: boolean; status: string }[];
+    min_gap_minutes: number; autopilot: boolean; status: string; topic?: string | null }[];
+  topics?: Record<string, string>;
   preview: { clip_id: number; account_id: number; campaign_id: number | null; title: string; slot: string; value: number; double_bet: boolean }[];
 };
 export type EarningsData = {

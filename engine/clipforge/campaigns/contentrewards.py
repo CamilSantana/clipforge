@@ -150,6 +150,7 @@ def to_campaign(obj: dict) -> dict | None:
         "max_per_clip": (_num(obj["maxPayoutCents"]) / 100 if _num(obj.get("maxPayoutCents")) is not None
                          else _num(_first(obj, "maxPayoutPerClip", "maxPayout", "maxPerClip"))),
         "brief": str(reqs or ""), "url": CAMPAIGN_URL.format(id=cid),
+        "category": str(_first(obj, "category", "categoryName") or "")[:40],
     }
 
 

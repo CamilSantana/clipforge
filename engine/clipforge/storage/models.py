@@ -51,6 +51,7 @@ class Account(Base):
     daily_cap: Mapped[int] = mapped_column(Integer, default=3)
     min_gap_minutes: Mapped[int] = mapped_column(Integer, default=180)  # ritmo seguro entre publicaciones
     autopilot: Mapped[bool] = mapped_column(Boolean, default=True)
+    topic: Mapped[str | None] = mapped_column(String(16), nullable=True)  # gaming | music | ... (campaigns.topics)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -183,6 +184,7 @@ class Campaign(Base):
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     brief_text: Mapped[str] = mapped_column(Text, default="")
     brief_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    topic: Mapped[str | None] = mapped_column(String(16), nullable=True)
     rules: Mapped[dict] = mapped_column(JSON, default=dict)
     raw: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

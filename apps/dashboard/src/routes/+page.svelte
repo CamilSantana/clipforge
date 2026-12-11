@@ -32,6 +32,8 @@
   let campaignId = $state<number | null>(null);
   let campaign = $state<CampaignDetail | null>(null);
   let trendsData = $state<TrendsData | null>(null);
+  const TOPIC_NAMES: Record<string, string> = { gaming: 'Gaming', streamers: 'Streamers y podcasts', music: 'Música',
+    sports: 'Deportes', film: 'Cine y series', business: 'Negocios y finanzas', tech: 'Tecnología', anime: 'Anime', general: 'General' };
   let auto = $state<AutopilotData | null>(null);
   let earn = $state<EarningsData | null>(null);
   let devices = $state<{ id: number; name: string; scope: string; revoked: boolean; last_seen_at: string | null }[]>([]);
@@ -898,6 +900,14 @@
               <div class="flex flex-wrap items-center gap-2">
                 <h2 class="font-display text-xl font-bold">{campaign.name}</h2>
                 <span class="rounded-full border border-line px-2 py-0.5 text-[11px] text-muted">{campaign.source}</span>
+                {#if isAdmin}
+                  <label class="flex items-center gap-1 text-[13px] text-muted">Tema
+                    <select class="{input} w-44" value={campaign.topic ?? 'general'} aria-label="Tema de la campaña"
+                      onchange={(e) => { const t = (e.target as HTMLSelectElement).value; act(() => api(`/api/campaigns/${campaign!.id}/topic`, { method: 'POST', body: JSON.stringify({ topic: t }) }), 'Tema guardado.'); }}>
+                      {#each Object.entries(TOPIC_NAMES) as [k, v] (k)}<option value={k}>{v}</option>{/each}
+                    </select>
+                  </label>
+                {:else if campaign.topic}<span class="rounded-full border border-line px-2 py-0.5 text-[11px] text-muted">{TOPIC_NAMES[campaign.topic] ?? campaign.topic}</span>{/if}
                 {#if campaign.url}<a class="text-xs text-lilac hover:underline" href={campaign.url} target="_blank" rel="noopener noreferrer">Abrir</a>{/if}
               </div>
               <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1002,13 +1012,20 @@
             {#each auto.accounts as a (a.id)}
               <div class="flex flex-wrap items-center gap-3 rounded-[14px] border border-[#2A2840] bg-[#191830] p-3 text-[13px]">
                 <span class="grid size-[34px] shrink-0 place-items-center rounded-[10px] text-xs font-bold text-ink {a.platform === 'youtube' ? 'bg-[#F87171]' : 'bg-[#C084FC]'}">{a.platform === 'youtube' ? 'YT' : 'IG'}</span>
-                <div class="flex min-w-0 flex-1 flex-col"><span class="font-semibold">{a.handle}</span><span class="text-muted">hoy {a.cap_today} de {a.daily_cap} · cada {Math.round(a.min_gap_minutes / 60 * 10) / 10} h · {a.language === 'en' ? 'inglés' : 'español'}</span></div>
+                <div class="flex min-w-0 flex-1 flex-col"><span class="font-semibold">{a.handle}</span><span class="text-muted">hoy {a.cap_today} de {a.daily_cap} · cada {Math.round(a.min_gap_minutes / 60 * 10) / 10} h · {a.language === 'en' ? 'inglés' : 'español'}{a.topic ? ` · ${TOPIC_NAMES[a.topic] ?? a.topic}` : ''}</span></div>
                 {#if isAdmin}
                   <select class="{input} w-20" value={a.daily_cap} onchange={(e) => accSettings(a.id, { daily_cap: Number((e.target as HTMLSelectElement).value) })} aria-label="Clips al día">
                     {#each [0, 1, 2, 3, 4, 5, 6, 8, 10] as n (n)}<option value={n}>{n}/día</option>{/each}
                   </select>
                   <select class="{input} w-24" value={a.min_gap_minutes} onchange={(e) => accSettings(a.id, { min_gap_minutes: Number((e.target as HTMLSelectElement).value) })} aria-label="Separación">
                     {#each [60, 120, 180, 240, 360] as n (n)}<option value={n}>cada {n / 60} h</option>{/each}
+                  </select>
+                  <select class="{input} w-44" value={a.topic ?? 'none'} onchange={(e) => accSettings(a.id, { topic: (e.target as HTMLSelectElement).value })} aria-label="Tema del canal">
+                    <option value="none">Sin tema (todo)</option>
+                    {#each Object.entries(TOPIC_NAMES) as [k, v] (k)}<option value={k}>{v}</option>{/each}
+                  </select>
+                  <select class="{input} w-24" value={a.language} onchange={(e) => accSettings(a.id, { language: (e.target as HTMLSelectElement).value })} aria-label="Idioma">
+                    <option value="en">Inglés</option><option value="es">Español</option>
                   </select>
                   <button class="min-h-10 rounded-xl border px-3 {a.autopilot ? 'border-ok/40 text-ok' : 'border-line text-muted'}" onclick={() => accSettings(a.id, { autopilot: !a.autopilot })}>{a.autopilot ? 'Auto' : 'Manual'}</button>
                 {/if}
