@@ -203,11 +203,23 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
 
     state.worker.register("backup", backup_job)
 
+    async def cleanup_job(_: dict) -> dict:
+        from ..audit import record as _record
+        from ..cleanup import run_cleanup
+        rep = await asyncio.to_thread(run_cleanup, state)
+        out = rep.to_dict()
+        if rep.files:
+            with state.sessions.begin() as db:
+                _record(db, "worker", "disk.cleanup", **out)
+        return out
+
+    state.worker.register("cleanup", cleanup_job)
+
     async def scheduler() -> None:
         # Respaldo diario: si el último tiene más de 24 h, encola otro.
         # Campañas cada 30 min (si Clipeamos está conectado); tendencias cada 12 h.
         import time as _time
-        last_sync = last_trends = last_auto = last_scan = last_full = 0.0
+        last_sync = last_trends = last_auto = last_scan = last_full = last_clean = 0.0
         while True:
             now = _time.time()
             pending_kinds = {j.kind for j in _pending_jobs()}
@@ -220,6 +232,9 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
             if now - last_scan >= 3600 and "sources_scan" not in pending_kinds:
                 state.queue.enqueue("sources_scan", {}, resource="net", max_attempts=2, priority=120)
                 last_scan = now
+            if now - last_clean >= 6 * 3600 and "cleanup" not in pending_kinds:
+                state.queue.enqueue("cleanup", {}, resource="cpu", max_attempts=1, priority=180)
+                last_clean = now
             if now - last_auto >= 600 and "autopilot" not in pending_kinds:
                 state.queue.enqueue("autopilot", {}, resource="cpu", max_attempts=1, priority=50)
                 last_auto = now
