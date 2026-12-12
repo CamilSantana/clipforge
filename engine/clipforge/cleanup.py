@@ -4,7 +4,7 @@ Qué se borra (solo dentro de la carpeta media de ClipForge):
 - Clips descartados: a las 24 h.
 - Clips ya publicados: a los 3 días de la última publicación (ya están en YouTube/Instagram).
 - Clips listos que nadie usó: a los 21 días o si su campaña ya no está activa (pasan a "expired").
-- Videos fuente: 2 días después de terminar de cortarlos (o si su campaña ya no está activa).
+- Videos fuente: 6 h después de terminar de cortarlos (o si su campaña ya no está activa).
 - Archivos sueltos que ninguna fila usa, con más de 2 días.
 - Carpetas temporales de render que quedaron colgadas (cf-render-*, cf-cover-*, cf-eye-*), con más de 1 día.
 
@@ -96,7 +96,7 @@ def run_cleanup(state, now: datetime | None = None, *, tmp_dir: Path | None = No
     keep_discarded = timedelta(hours=24 * k)
     keep_published = timedelta(days=3 * k)
     keep_ready = timedelta(days=21 * (0.5 if report.tight else 1))
-    keep_source = timedelta(days=2 * k)
+    keep_source = timedelta(hours=6 * k)  # ya cortado: el video fuente no hace falta
 
     referenced: set[Path] = set()
     with state.sessions.begin() as db:

@@ -14,9 +14,22 @@ from ..audit import record
 from ..clips import platform
 from . import material
 from ..state import AppState
-from ..storage.models import Campaign, SourceVideo
+from ..storage.models import Campaign, Clip, SourceVideo
 
 PER_CAMPAIGN = 3
+# No bajar más material si la campaña ya tiene bastante esperando: ahorra disco y GPU.
+MAX_READY_CLIPS = 12
+MAX_SOURCES_IN_PROGRESS = 3
+IN_PROGRESS = {"queued", "imported", "transcribed", "waiting_live"}
+
+
+def _backlog(db, cid: int) -> tuple[int, int]:
+    from sqlalchemy import func
+    ready = db.scalar(select(func.count()).select_from(Clip).join(SourceVideo, SourceVideo.id == Clip.source_id)
+                      .where(SourceVideo.campaign_id == cid, Clip.status == "ready")) or 0
+    busy = db.scalar(select(func.count()).select_from(SourceVideo)
+                     .where(SourceVideo.campaign_id == cid, SourceVideo.status.in_(IN_PROGRESS))) or 0
+    return ready, busy
 
 
 async def scan(state: AppState, *, extractor=platform.extract, folder_lister=material.drive_folder_videos) -> dict:
@@ -24,8 +37,17 @@ async def scan(state: AppState, *, extractor=platform.extract, folder_lister=mat
         camps = [(c.id, dict(c.rules or {}), c.brief_text or "") for c in db.scalars(
             select(Campaign).where(Campaign.status == "active", Campaign.joined.is_(True)))]
         known = {o for (o,) in db.execute(select(SourceVideo.origin))}
+        backlog = {cid: _backlog(db, cid) for cid, _r, _b in camps}
+    from ..cleanup import free_gb
+    if free_gb(state.settings.media_dir) < state.settings.min_free_disk_gb:
+        return {"added": 0, "campaigns": len(camps), "skipped": "poco espacio en disco"}
     added = 0
+    full: list[int] = []
     for cid, rules, brief in camps:
+        ready, busy = backlog[cid]
+        if ready >= MAX_READY_CLIPS or busy >= MAX_SOURCES_IN_PROGRESS:
+            full.append(cid)  # ya tiene trabajo de sobra: se baja más cuando se publique
+            continue
         # 1) Material de la campaña en enlaces públicos (Drive/Dropbox/archivos).
         mat = material.material_links(brief)
         urls = list(mat["files"])
@@ -54,7 +76,7 @@ async def scan(state: AppState, *, extractor=platform.extract, folder_lister=mat
         for url in found[:PER_CAMPAIGN]:
             added += _add(state, cid, url, "platform")
             known.add(url)
-    return {"added": added, "campaigns": len(camps)}
+    return {"added": added, "campaigns": len(camps), "full": full}
 
 
 def _add(state: AppState, cid: int, url: str, kind: str) -> int:
