@@ -13,7 +13,7 @@ import re
 CHECKS: list[tuple[str, str]] = [
     (r"link in (?:your )?bio|in (?:your |the )?bio\b|en (?:tu |la )?bio\b|biograf",
      "Poner en la bio de tus cuentas lo que pide la campaña (Instagram no deja cambiarla por API)."),
-    (r"dedicated (?:[\w'&-]+ ){0,3}(?:page|account)s?|new (?:page|account)s?|fan ?page|cuentas? dedicad|p[aá]ginas? dedicad|new pages",
+    (r"(?<!-)dedicated (?:[\w'&-]+ ){0,3}(?:page|account)s?|new (?:page|account)s?|fan ?page|cuentas? dedicad|p[aá]ginas? dedicad|new pages",
      "Usar cuentas dedicadas solo a esta campaña: elige o crea las cuentas y asígnalas."),
     (r"(?:official|specified|campaign) (?:sound|audio)|set (?:each clip|it) to the (?:official )?sound|"
      r"sonido oficial|audio oficial|usar el sonido",
