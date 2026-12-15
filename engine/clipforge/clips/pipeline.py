@@ -322,6 +322,10 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
             src = db.get(SourceVideo, clip.source_id) if clip else None
         if clip is None or src is None:
             raise PermanentError("Clip inexistente")
+        if not src.path or not Path(src.path).exists():
+            # El video original ya se limpió del disco: el clip caduca, no es un fallo.
+            _update_clip(state, cid, status="expired")
+            return {"skipped": "el video original ya no está en el disco"}
         try:
             out, cover, dur = await asyncio.to_thread(_render_sync, clip, src, p.get("allow_emojis"))
         except ff.FFError as exc:

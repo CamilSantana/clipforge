@@ -292,9 +292,13 @@ async def tick(state: AppState, notify=None, now: datetime | None = None) -> dic
         refill = []
         if ready < MIN_READY:
             for c in db.scalars(select(Clip).where(Clip.status == "candidate", Clip.score >= config["min_score"])
-                                .order_by(Clip.score.desc()).limit(MIN_READY - ready)):
+                                .order_by(Clip.score.desc()).limit(50)):
+                if not _source_on_disk(db.get(SourceVideo, c.source_id)):
+                    continue
                 c.status = "rendering"
                 refill.append(c.id)
+                if len(refill) >= MIN_READY - ready:
+                    break
     for cid in refill:
         state.queue.enqueue("render", {"clip_id": cid}, resource="cpu", max_attempts=3)
     urgent = refill_starving(state, config, now)
@@ -491,6 +495,11 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
 PER_ACCOUNT_READY = 2
 
 
+def _source_on_disk(src: SourceVideo | None) -> bool:
+    from pathlib import Path
+    return bool(src and src.path and Path(src.path).exists())
+
+
 def refill_starving(state: AppState, config: dict, now: datetime) -> list[int]:
     """Que cada cuenta tenga su clip hecho ANTES de su hora: si una cuenta activa no tiene clips listos
     de sus campañas, se editan ya (con prioridad) los mejores candidatos de esas campañas."""
@@ -508,7 +517,7 @@ def refill_starving(state: AppState, config: dict, now: datetime) -> list[int]:
             for c in db.scalars(select(Clip).where(Clip.status == "candidate", Clip.score >= config["min_score"])
                                 .order_by(Clip.score.desc())):
                 src = sources.get(c.source_id)
-                if not src or src.campaign_id not in camp_ids or c.id in picked:
+                if not src or src.campaign_id not in camp_ids or c.id in picked or not _source_on_disk(src):
                     continue
                 c.status = "rendering"
                 picked.append(c.id)

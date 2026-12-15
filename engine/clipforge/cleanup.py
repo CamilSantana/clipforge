@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import os
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -78,6 +79,14 @@ def _clip_files(clips_dir: Path, clip_id: int) -> list[Path]:
     return [p for p in clips_dir.glob(f"clip-{clip_id}*") if pat.match(p.name)]
 
 
+def _key(path) -> str:
+    """Clave para comparar rutas en Windows: sin mayúsculas/minúsculas y absoluta."""
+    try:
+        return os.path.normcase(os.path.abspath(str(Path(path).resolve())))
+    except OSError:
+        return os.path.normcase(os.path.abspath(str(path)))
+
+
 def free_gb(path: Path) -> float:
     try:
         return shutil.disk_usage(path).free / 1024**3
@@ -98,7 +107,7 @@ def run_cleanup(state, now: datetime | None = None, *, tmp_dir: Path | None = No
     keep_ready = timedelta(days=21 * (0.5 if report.tight else 1))
     keep_source = timedelta(hours=6 * k)  # ya cortado: el video fuente no hace falta
 
-    referenced: set[Path] = set()
+    referenced: set[str] = set()
     with state.sessions.begin() as db:
         active = {c.id for c in db.scalars(select(Campaign).where(Campaign.status == "active"))}
         pending_clip_ids = {p.clip_id for p in db.scalars(select(Publication).where(
@@ -137,9 +146,9 @@ def run_cleanup(state, now: datetime | None = None, *, tmp_dir: Path | None = No
             else:
                 for f in (clip.video_path, clip.cover_path):
                     if f:
-                        referenced.add(Path(f).resolve())
+                        referenced.add(_key(Path(f)))
                 for f in _clip_files(clips_dir, clip.id):
-                    referenced.add(f.resolve())
+                    referenced.add(_key(f))
 
         for sv in sources.values():
             if not sv.path:
@@ -151,9 +160,13 @@ def run_cleanup(state, now: datetime | None = None, *, tmp_dir: Path | None = No
             if done and (not camp_ok or now - created >= keep_source):
                 _safe_delete(p, media, report, "source")
                 sv.path = None
+                # Sin el video original ya no se pueden editar sus candidatos.
+                for c in db.scalars(select(Clip).where(Clip.source_id == sv.id, Clip.status == "candidate")):
+                    c.status = "expired"
             else:
-                referenced.add(p.resolve())
+                referenced.add(_key(p))
 
+    ref_names = {k.rsplit(os.sep, 1)[-1].lower() for k in referenced}
     # Sueltos: archivos de media que nadie usa (restos de reintentos, zips a medias...).
     cutoff = time.time() - 2 * 86400 * k
     for sub in ("sources", "clips"):
@@ -162,7 +175,8 @@ def run_cleanup(state, now: datetime | None = None, *, tmp_dir: Path | None = No
             continue
         for f in d.rglob("*"):
             try:
-                if f.is_file() and f.resolve() not in referenced and f.stat().st_mtime < cutoff:
+                if (f.is_file() and _key(f) not in referenced and f.name.lower() not in ref_names
+                        and f.stat().st_mtime < cutoff):
                     _safe_delete(f, media, report, "orphan")
             except OSError:
                 pass

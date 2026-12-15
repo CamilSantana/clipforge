@@ -8,7 +8,7 @@ from clipforge.storage.models import Account, Campaign, Clip, Publication, Sourc
 NOW = datetime(2026, 12, 15, 15, 0, tzinfo=UTC)
 
 
-def _seed(state, *, ready=True):
+def _seed(state, *, ready=True, src_path=None):
     with state.sessions.begin() as db:
         a = Account(platform="youtube", external_id="y1", handle="@musica", language="en", daily_cap=3,
                     topic="music", created_at=datetime(2026, 1, 1, tzinfo=UTC))
@@ -21,7 +21,8 @@ def _seed(state, *, ready=True):
                          cpm={"youtube": 1.0}, rules={}, joined=False, budget_total=1000, budget_spent=0)
         db.add_all([camp, open_])
         db.flush()
-        src = SourceVideo(kind="file", origin="x.mp4", language="en", status="analyzed", campaign_id=camp.id)
+        src = SourceVideo(kind="file", origin="x.mp4", language="en", status="analyzed", campaign_id=camp.id,
+                          path=src_path)
         db.add(src)
         db.flush()
         db.add(Clip(source_id=src.id, start=0, end=30, score=90, status="ready" if ready else "candidate",
@@ -42,8 +43,10 @@ def test_board_states_and_topics(state):
     assert not topics["gaming"]["covered"] and topics["gaming"]["available"] == 1
 
 
-def test_board_next_and_starving_refill(state):
-    _seed(state, ready=False)
+def test_board_next_and_starving_refill(state, tmp_path):
+    video = tmp_path / "src.mp4"
+    video.write_bytes(b"x")
+    _seed(state, ready=False, src_path=str(video))
     board = autopilot.accounts_board(state, NOW)
     acc = next(a for a in board["accounts"] if a["handle"] == "@musica")
     assert acc["state"] == "starving" and acc["next_window"]
@@ -82,3 +85,8 @@ def test_board_endpoints(client, state):
     assert r.status_code == 200 and {"accounts", "topics", "alerts"} <= set(r.json())
     r = client.get("/api/activity/now")
     assert r.status_code == 200 and "running" in r.json()
+
+
+def test_refill_skips_sources_gone_from_disk(state, tmp_path):
+    _seed(state, ready=False, src_path=str(tmp_path / "borrado.mp4"))
+    assert autopilot.refill_starving(state, autopilot.load_config(state), NOW) == []
