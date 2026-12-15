@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import {
     api, ApiError, clearToken, getToken, saveToken,
     type AccountRow, type Board, type BoardAccount, type Activity, type AuditRow, type ClipDetail, type ClipRow, type InboxRow, type JobRow, type Overview,
@@ -75,6 +75,18 @@
       : d.toLocaleDateString('es-DO', { weekday: 'short', day: 'numeric' });
     return `${day} ${d.toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' })}`;
   }
+  const pendingCamps = $derived.by(() => {
+    const m = new Map<number, { id: number; name: string; handles: string[] }>();
+    for (const a of board?.accounts ?? []) {
+      if (a.state !== 'waiting') continue;
+      for (const c of a.campaigns) if (c.manual_pending) {
+        const e = m.get(c.id) ?? { id: c.id, name: c.name, handles: [] };
+        e.handles.push(a.handle);
+        m.set(c.id, e);
+      }
+    }
+    return [...m.values()];
+  });
   const STATE_STYLE: Record<BoardAccount['state'], string> = {
     ok: 'text-ok border-ok/40 bg-ok/10', full: 'text-muted border-line bg-panel2', idle: 'text-warn border-warn/40 bg-warn/10', waiting: 'text-warn border-warn/40 bg-warn/10',
     starving: 'text-warn border-warn/40 bg-warn/10', stopped: 'text-bad border-bad/40 bg-bad/10', off: 'text-bad border-bad/40 bg-bad/10',
@@ -242,13 +254,20 @@
   // ---------- Campañas ----------
   const money = (n: number | null | undefined, d = 2) =>
     n === null || n === undefined ? '—' : `$${n.toLocaleString('es-DO', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
-  async function openCampaign(id: number) {
+  async function openCampaign(id: number, anchor?: string) {
     campaignId = id;
     campaign = null;
     go('campana');
     try {
       campaign = await api<CampaignDetail>(`/api/campaigns/${id}`);
       briefDraft = campaign.brief;
+      if (anchor) {
+        await tick();
+        const el = document.getElementById(anchor)?.closest('section') ?? document.getElementById(anchor);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el?.classList.add('ring-2', 'ring-warn');
+        setTimeout(() => el?.classList.remove('ring-2', 'ring-warn'), 2500);
+      }
     } catch (e) {
       error = e instanceof Error ? e.message : 'No se pudo abrir la campaña';
     }
@@ -1173,8 +1192,11 @@
         <section class="{panel} flex flex-col gap-3">
           <h2 class="font-semibold">Cuentas</h2>
           {#if board?.alerts.length}
-            <div class="rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn" role="status">
-              {#each board.alerts as al}<p>⚠ {al}</p>{/each}
+            <div class="flex flex-col gap-1 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn" role="status">
+              {#each pendingCamps as pc (pc.id)}
+                <p>⚠ <button type="button" class="cursor-pointer font-semibold underline hover:text-cyan" onclick={() => openCampaign(pc.id, 'reglas-tuyas')}>{pc.name}</button> espera que marques "Ya las hice" ({pc.handles.join(', ')})</p>
+              {/each}
+              {#each board.accounts.filter((a) => a.state === 'starving' || a.state === 'stopped') as a (a.id)}<p>⚠ {a.handle}: {a.why}</p>{/each}
             </div>
           {/if}
           {#if board}
@@ -1191,7 +1213,7 @@
                   <div class="flex flex-wrap items-center gap-1.5 text-xs">
                     <span class="rounded-full border border-cyan/40 bg-cyan/10 px-2 py-0.5 text-cyan">{a.topic ? (TOPIC_NAMES[a.topic] ?? a.topic) : 'Sin tema'}</span>
                     {#each a.campaigns as c (c.id)}
-                      <span class="rounded-full border border-line px-2 py-0.5 {c.manual_pending ? 'text-warn' : 'text-muted'}" title={c.manual_pending ? 'Espera que marques sus tareas manuales' : ''}>{c.name}{c.manual_pending ? ' ⏳' : ''}</span>
+                      <button type="button" class="cursor-pointer rounded-full border border-line px-2 py-0.5 hover:border-cyan hover:text-cyan {c.manual_pending ? 'text-warn' : 'text-muted'}" title={c.manual_pending ? 'Abrir sus tareas manuales' : 'Abrir la campaña'} onclick={() => openCampaign(c.id, c.manual_pending ? 'reglas-tuyas' : undefined)}>{c.name}{c.manual_pending ? ' ⏳' : ''}</button>
                     {:else}
                       <span class="text-muted">Sin campañas de su tema</span>
                     {/each}
