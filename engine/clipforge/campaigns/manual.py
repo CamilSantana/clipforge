@@ -11,7 +11,7 @@ import re
 
 # (patrón en el brief, tarea para limo)
 CHECKS: list[tuple[str, str]] = [
-    (r"link in (?:your )?bio|in (?:your |the )?bio\b|en (?:tu |la )?bio\b|biograf",
+    (r"link in (?:your )?bio|(?:in|to|on) (?:your |the )?bio\b|en (?:tu |la )?bio\b|biograf",
      "Poner en la bio de tus cuentas lo que pide la campaña (Instagram no deja cambiarla por API)."),
     (r"(?<!-)dedicated (?:[\w'&-]+ ){0,3}(?:page|account)s?|new (?:page|account)s?|fan ?page|cuentas? dedicad|p[aá]ginas? dedicad|new pages",
      "Usar cuentas dedicadas solo a esta campaña: elige o crea las cuentas y asígnalas."),
@@ -24,7 +24,8 @@ CHECKS: list[tuple[str, str]] = [
      "Solicitar acceso a la campaña en la plataforma y esperar a que te acepten."),
     (r"\bshield\b|screen ?record|grabaci[oó]n de pantalla",
      "Grabación de pantalla o verificación (Shield) desde tu móvil."),
-    (r"(?:us|uk|usa|united states|american|au)[ /+,&a-z]{0,12}(?:audience|viewers)|audience (?:must be|from)|"
+    (r"(?:us|uk|usa|united states|american|au|french|france|german|spanish|brazil(?:ian)?|latam|arab(?:ic)?|"
+     r"italian|portuguese|mexican|indian)[ /+,&a-z%]{0,12}(?:audience|viewers)|audience (?:must be|from)|"
      r"only (?:us|uk|usa)\b|(?:us|uk)\s*\+\s*(?:uk|us)|tier ?1 (?:majority|audience|only)",
      "Confirmar que tus cuentas tienen el público del país que pide (EE. UU./Reino Unido…)."),
     (r"google sheet|tracker sheet|spreadsheet|notion|typeform|google form|form to submit|fill (?:out|in) (?:the|this) form",

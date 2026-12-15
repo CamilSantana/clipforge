@@ -16,6 +16,7 @@ Máximo MAX_PER_RUN uniones por pasada; cada una se anota en la auditoría y se 
 from __future__ import annotations
 
 import logging
+import re
 
 from sqlalchemy import select
 
@@ -26,6 +27,10 @@ from .manual import MATERIAL_TASK, manual_rules
 from .topics import TOPICS, account_accepts
 
 log = logging.getLogger(__name__)
+
+# Campañas en otro idioma (nuestros canales son en inglés) que no traen el campo de idioma.
+FOREIGN = re.compile(r"\b(hablando|visitas|por cada|español|espanol|français|francais|kliping|kampanja|"
+                     r"clipe|cortes|deutsch|italiano|português|portugues)\b|[\u0600-\u06FF\u0400-\u04FF]", re.I)
 
 MAX_PER_TOPIC = 2
 MAX_PER_RUN = 2
@@ -72,6 +77,8 @@ def candidates(state: AppState) -> list[dict]:
                 reasons.append("casi sin presupuesto")
             if c.language and c.language not in langs:
                 reasons.append(f"idioma {c.language}")
+            elif "en" in langs and len(langs) == 1 and FOREIGN.search(c.name or ""):
+                reasons.append("parece en otro idioma")
             tasks = [t for t in manual_rules(c.rules, c.brief_text or "") if t != MATERIAL_TASK]
             blockers = [t for t in tasks if any(b in t for b in BLOCKERS)]
             if blockers:

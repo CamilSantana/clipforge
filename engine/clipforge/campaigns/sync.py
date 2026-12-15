@@ -484,7 +484,7 @@ async def notify_manual(state: AppState, cid: int, notify=None) -> list[str]:
         c.rules = {**(c.rules or {}), "manual_notified": h}
         name = c.name
     if notify is not None:
-        await notify(f"Antes de que «{name}» arranque tienes que: " + "; ".join(tasks)
+        await notify(f"Antes de que «{name}» arranque tienes que: " + "; ".join(t.rstrip(".") for t in tasks)
                      + ". Luego marca \"Ya las hice\" en la campaña.")
     return tasks
 

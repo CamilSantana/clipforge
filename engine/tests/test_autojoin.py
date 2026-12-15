@@ -22,7 +22,9 @@ def _seed(state):
             mk("s2", "Pickleball", "sports", {"youtube": 1.5}, brief="Post across dedicated Pickleball pages only."),
             mk("s3", "Boxing KOs", "sports", {"youtube": 2.0}, spent=9900),
             mk("t1", "Solo TikTok", "sports", {"tiktok": 3.0}),
-            mk("f1", "Trailer film", "film", {"youtube": 2.5}),  # cine sin canal → va al cupo de General
+            mk("f1", "Trailer film", "film", {"youtube": 2.5}),
+            mk("e1", "Clips Hablando de VALOR", "general", {"youtube": 3.0}),
+            mk("n1", "NBA FRANCE", "sports", {"youtube": 3.0}, brief="Create edits for French fans. 50%+ French audience required"),  # cine sin canal → va al cupo de General
         ])
 
 
@@ -34,6 +36,7 @@ def test_candidates_filters_and_order(state):
     assert not c["Pickleball"]["ok"] and "dedicadas" in c["Pickleball"]["why_not"][0]
     assert not c["Boxing KOs"]["ok"]          # casi sin presupuesto
     assert not c["Solo TikTok"]["ok"]         # no paga en YouTube
+    assert not c["Clips Hablando de VALOR"]["ok"] and not c["NBA FRANCE"]["ok"]
     assert autojoin.candidates(state)[0]["name"] == "Trailer film"   # mejor CPM primero
 
 
@@ -78,7 +81,7 @@ def test_notify_manual_once(state):
     from clipforge.campaigns.sync import notify_manual
     with state.sessions.begin() as db:
         c = Campaign(source="contentrewards", external_id="b", name="Bio camp", topic="general", status="active",
-                     joined=True, brief_text="Add the link to your bio. Clips from https://drive.google.com/drive/folders/z",
+                     joined=True, brief_text="Add the link to your bio. Clips from https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
                      rules={})
         db.add(c)
         db.flush()
@@ -90,4 +93,4 @@ def test_notify_manual_once(state):
 
     assert asyncio.run(notify_manual(state, cid, notify))
     assert asyncio.run(notify_manual(state, cid, notify)) == []
-    assert len(msgs) == 1 and "bio" in msgs[0]
+    assert len(msgs) == 1 and "bio" in msgs[0] and ".." not in msgs[0]
