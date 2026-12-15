@@ -213,7 +213,7 @@ async def read_rules(brief: str, ai) -> Rules:
 def rules_diff(old: dict, new: dict) -> list[str]:
     out = []
     for key in sorted(set(old) | set(new)):
-        if key in ("learned", "manual_ack", "full_brief"):
+        if key in ("learned", "manual_ack", "full_brief", "manual_notified"):
             continue
         if old.get(key) != new.get(key):
             out.append(f"{key}: {old.get(key)!r} → {new.get(key)!r}")
@@ -235,7 +235,7 @@ async def upsert_campaign(state: AppState, source: str, data: dict, ai, notify=N
     rules = None
     if new_hash and (new_hash != old_hash or force_rules):
         rules = (await read_rules(brief, ai)).to_dict()
-        for keep in ("learned", "manual_ack", "full_brief"):  # el check sigue valiendo si las tareas no cambian (hash)
+        for keep in ("learned", "manual_ack", "full_brief", "manual_notified"):  # el check sigue valiendo si las tareas no cambian (hash)
             if old_rules.get(keep):
                 rules[keep] = old_rules[keep]
     elif brief and "source_channels" not in old_rules and old_hash:
@@ -464,8 +464,29 @@ async def read_full_briefs(state: AppState, ai, notify=None, reader=None, doc_re
             c = db.get(Campaign, cid)
             c.rules = {**(c.rules or {}), "full_brief": True}
             record(db, "worker", "campaign.full_brief", campaign_id=cid, links=len(page.get("links") or []))
+        await notify_manual(state, cid, notify)
         done += 1
     return {"read": done}
+
+
+async def notify_manual(state: AppState, cid: int, notify=None) -> list[str]:
+    """Avisa a limo UNA vez (por lista de tareas) de lo que tiene que hacer antes de que la campaña arranque."""
+    from ..storage.models import SourceVideo
+    from .manual import manual_hash, manual_pending
+    with state.sessions.begin() as db:
+        c = db.get(Campaign, cid)
+        has_mat = bool(db.scalar(select(SourceVideo.id).where(SourceVideo.campaign_id == cid,
+                                                              SourceVideo.status != "failed").limit(1)))
+        tasks = manual_pending(c.rules, c.brief_text or "", has_material=has_mat)
+        h = manual_hash(tasks) if tasks else None
+        if not tasks or (c.rules or {}).get("manual_notified") == h:
+            return []
+        c.rules = {**(c.rules or {}), "manual_notified": h}
+        name = c.name
+    if notify is not None:
+        await notify(f"Antes de que «{name}» arranque tienes que: " + "; ".join(tasks)
+                     + ". Luego marca \"Ya las hice\" en la campaña.")
+    return tasks
 
 
 def _norm(t: str) -> str:

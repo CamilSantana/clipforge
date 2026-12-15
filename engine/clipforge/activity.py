@@ -27,6 +27,7 @@ VERBS = {
     "autopilot": "Planificando las próximas subidas",
     "campaigns_sync": "Actualizando la lista de campañas",
     "cr_briefs": "Leyendo las reglas de las campañas unidas",
+    "cr_autojoin": "Buscando campañas nuevas que encajen con tus canales para unirse",
     "sources_scan": "Buscando videos nuevos para las campañas",
     "trends_scan": "Mirando tendencias",
     "cleanup": "Limpiando el disco",
@@ -42,7 +43,7 @@ QUEUE_NAMES = {
     "rank": "videos por puntuar", "render": "clips por editar", "inspect": "clips por revisar",
     "translate_clip": "clips por traducir", "publish": "subidas programadas", "cr_submit": "envíos a Content Rewards",
     "verify_upload": "subidas por comprobar", "metrics": "lecturas de vistas", "autopilot": "planificaciones",
-    "campaigns_sync": "actualizaciones de campañas", "cr_briefs": "reglas por leer", "sources_scan": "búsquedas de videos",
+    "campaigns_sync": "actualizaciones de campañas", "cr_briefs": "reglas por leer", "cr_autojoin": "búsquedas de campañas", "sources_scan": "búsquedas de videos",
     "trends_scan": "lecturas de tendencias", "cleanup": "limpiezas", "backup": "copias", "report": "informes",
 }
 

@@ -193,6 +193,17 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
 
     state.worker.register("cr_briefs", cr_briefs)
 
+    from ..campaigns import autojoin as _autojoin
+
+    async def cr_autojoin(_: dict) -> dict:
+        # limo (15-dic): ClipForge se une sola a las campañas que encajan y le avisa si hay algo manual.
+        res = await _autojoin.run(state, notifier.send)
+        if res["joined"]:
+            state.queue.enqueue("cr_briefs", {}, resource="net", max_attempts=2, priority=110)
+        return res
+
+    state.worker.register("cr_autojoin", cr_autojoin)
+
     async def backup_job(_: dict) -> dict:
         with state.sessions() as db:
             key = get_secret(db, state.vault, "app:backup", "key")
@@ -219,7 +230,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
         # Respaldo diario: si el último tiene más de 24 h, encola otro.
         # Campañas cada 30 min (si Clipeamos está conectado); tendencias cada 12 h.
         import time as _time
-        last_sync = last_trends = last_auto = last_scan = last_full = last_clean = 0.0
+        last_sync = last_trends = last_auto = last_scan = last_full = last_clean = last_join = 0.0
         while True:
             now = _time.time()
             pending_kinds = {j.kind for j in _pending_jobs()}
@@ -232,6 +243,9 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
             if now - last_scan >= 3600 and "sources_scan" not in pending_kinds:
                 state.queue.enqueue("sources_scan", {}, resource="net", max_attempts=2, priority=120)
                 last_scan = now
+            if now - last_join >= 3 * 3600 and "cr_autojoin" not in pending_kinds:
+                state.queue.enqueue("cr_autojoin", {}, resource="net", max_attempts=1, priority=105)
+                last_join = now
             if now - last_clean >= 6 * 3600 and "cleanup" not in pending_kinds:
                 state.queue.enqueue("cleanup", {}, resource="cpu", max_attempts=1, priority=180)
                 last_clean = now
@@ -383,6 +397,11 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
     def accounts_board_route(st: StateDep, _: ViewerDep) -> dict:
         from ..autopilot import accounts_board
         return accounts_board(st)
+
+    @app.get("/api/campaigns/autojoin")
+    def autojoin_preview(st: StateDep, _: ViewerDep) -> list[dict]:
+        from ..campaigns.autojoin import candidates
+        return candidates(st)[:40]
 
     @app.get("/api/activity/now")
     def activity_now(st: StateDep, _: ViewerDep) -> dict:

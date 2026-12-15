@@ -395,6 +395,39 @@ async def explore(data_dir: Path, url: str, click_text: str | None = None) -> di
         await _close(pw, ctx)
 
 
+async def join_campaign(data_dir: Path, url: str) -> dict[str, Any]:
+    """Pulsa "Unirse a la campaña" (limo autorizó el 15-dic que ClipForge se una sola a las campañas que
+    encajan). CR une al instante, sin diálogo; se comprueba que la página pase a decir "Enviar clip"."""
+    if not host_allowed(url):
+        raise CRError("Solo se une a campañas de Content Rewards")
+    pw, ctx = await _launch(data_dir, headless=True)
+    try:
+        if not await is_logged_in(ctx):
+            raise CRAuthError("No hay sesión de Content Rewards; inicia sesión en el enviador")
+        page = await ctx.new_page()
+        await page.goto(url, wait_until="domcontentloaded")
+        await page.wait_for_timeout(4000)
+        await _guard(page)
+        if page_joined(await page.inner_text("body")):
+            return {"joined": True, "already": True}
+        btn = page.get_by_role("button", name=re.compile(r"^\s*(unirse a la campa[nñ]a|join (the )?campaign)\s*$", re.I))
+        if not await btn.count():
+            raise CRError("La página no ofrece el botón de unirse")
+        await btn.first.click(timeout=10000)
+        await page.wait_for_timeout(3000)
+        await _guard(page)
+        body = await page.inner_text("body")
+        if looks_like_captcha(body, [f.url for f in page.frames]):
+            raise CRCaptchaError("Content Rewards pidió una verificación humana")
+        if not page_joined(body):
+            await page.reload(wait_until="domcontentloaded")
+            await page.wait_for_timeout(3000)
+            body = await page.inner_text("body")
+        return {"joined": page_joined(body), "already": False}
+    finally:
+        await _close(pw, ctx)
+
+
 async def _check_box(page, loc) -> None:
     """Marca una casilla aunque el <input> esté oculto (clase sr-only) y lo visible sea su etiqueta."""
     loc = loc.first
