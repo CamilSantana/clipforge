@@ -80,3 +80,15 @@ def test_fixed_failures_do_not_alert(state):
         db.add(Job(kind="transcribe", status="dead", last_error="sigue"))
     assert state.queue.stats()["dead"] == 1
     assert [j.kind for j in state.queue.open_failures()] == ["transcribe"]
+
+
+def test_old_failures_do_not_alert(state):
+    from datetime import UTC, datetime, timedelta
+    from clipforge.storage.models import Job
+    with state.sessions.begin() as db:
+        old = datetime.now(UTC) - timedelta(days=4)
+        db.add(Job(kind="source_import", payload={}, resource="net", status="dead", attempts=1,
+                   created_at=old, finished_at=old, run_after=old, last_error="viejo"))
+        db.add(Job(kind="render", payload={}, resource="cpu", status="dead", attempts=1, last_error="nuevo"))
+    fails = state.queue.open_failures()
+    assert [j.last_error for j in fails] == ["nuevo"]

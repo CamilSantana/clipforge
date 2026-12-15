@@ -106,8 +106,9 @@ class JobQueue:
         correcta del mismo tipo (un fallo ya arreglado no debe seguir encendiendo la alerta)."""
         since = utcnow() - timedelta(hours=hours)
         with self._sessions() as db:
-            dead = db.scalars(select(Job).where(Job.status == "dead", Job.created_at >= since)
-                              .order_by(Job.id.desc())).all()
+            # Se filtra en Python: SQLite guarda fechas sin zona y la comparación en SQL no es fiable.
+            dead = [j for j in db.scalars(select(Job).where(Job.status == "dead").order_by(Job.id.desc()).limit(500))
+                    if _aware(j.finished_at or j.created_at) >= since]
             last_ok = dict(db.execute(select(Job.kind, func.max(Job.id)).where(Job.status == "done")
                                       .group_by(Job.kind)).all())
             out = [j for j in dead if last_ok.get(j.kind, 0) < j.id]
