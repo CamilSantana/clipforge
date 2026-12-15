@@ -42,7 +42,7 @@ MATERIAL_TASK = "Pasar el material de la campaña a ClipForge (bandeja o enlace)
 
 # Frases que anulan una regla en la misma oración ("You do not need a dedicated page", "New accounts are fine").
 NEGATION = re.compile(r"do not need|don't need|doesn't need|not required|no need|not necessary|(?:is|are) fine|"
-                      r"you can post on any|questions\?|ask in|no hace falta|no necesitas|no es necesari", re.I)
+                      r"you can post on any|\bno [\w]+-dedicated|questions\?|ask in|no hace falta|no necesitas|no es necesari", re.I)
 
 
 def _requires(pat: str, text: str) -> bool:

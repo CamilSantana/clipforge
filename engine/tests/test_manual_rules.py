@@ -207,6 +207,7 @@ def test_negated_rules_are_not_tasks():
           "Clip the trailer from https://drive.google.com/drive/folders/abc")
     assert not any("dedicadas" in t for t in manual_rules({}, ow))
     mcoc = ("Post from a gaming account: most of your recent posts should be about games. New accounts are fine. "
+            "No Roblox-dedicated accounts, and no random or non-gaming accounts. "
             "Questions? Ask in the BloxClips Discord, linked at the bottom. https://drive.google.com/drive/folders/x")
     tasks = manual_rules({}, mcoc)
     assert not any("dedicadas" in t or "Discord" in t for t in tasks)
