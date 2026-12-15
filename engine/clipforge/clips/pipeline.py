@@ -191,6 +191,16 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
         state.queue.enqueue("analyze", {"source_id": sid}, resource="cpu", max_attempts=3)
         return {"segments": len(tr.segments), "language": tr.language}
 
+    async def retranscribe(p: dict) -> dict:
+        with state.sessions() as db:
+            src = db.get(SourceVideo, p["source_id"])
+        if src is None or not src.path or not Path(src.path).exists():
+            _update_clip(state, p["clip_id"], status="expired")
+            return {"skipped": "el video original ya no está en el disco"}
+        await asyncio.to_thread(cached_transcribe, transcriber, Path(src.path), src.language)
+        state.queue.enqueue("render", {"clip_id": p["clip_id"]}, resource="cpu", priority=20, max_attempts=3)
+        return {"ok": True}
+
     async def analyze(p: dict) -> dict:
         sid = p["source_id"]
         with state.sessions() as db:
@@ -326,6 +336,12 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
             # El video original ya se limpió del disco: el clip caduca, no es un fallo.
             _update_clip(state, cid, status="expired")
             return {"skipped": "el video original ya no está en el disco"}
+        if not (clip.score_detail or {}).get("transcript") \
+                and not Path(src.path).with_suffix(".transcript.json").exists():
+            # La transcripción se perdió (limpieza): se rehace en la GPU y luego se vuelve a editar.
+            state.queue.enqueue("retranscribe", {"source_id": src.id, "clip_id": cid}, resource="gpu",
+                                priority=p.get("priority", 50), max_attempts=2)
+            return {"waiting": "rehaciendo la transcripción"}
         try:
             out, cover, dur = await asyncio.to_thread(_render_sync, clip, src, p.get("allow_emojis"))
         except ff.FFError as exc:
@@ -413,5 +429,5 @@ def make_clip_handlers(state: AppState, notify=None, *, transcriber: Transcriber
         state.queue.enqueue("render", {"clip_id": twin_id}, resource="cpu", max_attempts=3)
         return {"clip_id": twin_id}
 
-    return {"translate_clip": translate_clip, "source_import": source_import, "transcribe": transcribe, "analyze": analyze, "rank": rank,
+    return {"translate_clip": translate_clip, "source_import": source_import, "transcribe": transcribe, "retranscribe": retranscribe, "analyze": analyze, "rank": rank,
             "render": render_job, "inspect": inspect_job}

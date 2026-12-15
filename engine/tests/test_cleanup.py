@@ -49,6 +49,8 @@ def test_cleanup_policy(state, tmp_path, monkeypatch):
                            clip_id=c_ready_pending.id))
         ids = {k: v.id for k, v in dict(disc=c_disc, pub=c_pub, pubr=c_pub_recent, ready=c_ready,
                                          readyp=c_ready_pending, render=c_render).items()}
+    tj = _file(media / "sources" / "c.transcript.json")
+    os.utime(tj, (time.time() - 5 * 86400,) * 2)
     orphan = _file(media / "clips" / "leftover.mp4")
     os.utime(orphan, (time.time() - 5 * 86400,) * 2)
     tmp = tmp_path / "tmp"
@@ -67,6 +69,7 @@ def test_cleanup_policy(state, tmp_path, monkeypatch):
     assert (media / "sources" / "b.mp4").exists()   # aún transcribiendo
     assert (media / "sources" / "c.mp4").exists()   # recién cortado
     assert (media / "sources" / "a.mp4").exists()   # su clip se está renderizando
+    assert tj.exists()                   # la transcripción de una fuente guardada no es un suelto
     assert not orphan.exists()
     assert not stale.parent.exists()
     assert rep.files >= 5 and not rep.tight

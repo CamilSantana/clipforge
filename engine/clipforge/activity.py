@@ -14,6 +14,7 @@ RESOURCE_NAMES = {"gpu": "Tarjeta gráfica", "cpu": "Procesador", "net": "Intern
 VERBS = {
     "source_import": "Bajando el video {source}",
     "transcribe": "Escuchando y transcribiendo {source}",
+    "retranscribe": "Rehaciendo la transcripción de {source} para editar el clip {clip}",
     "analyze": "Buscando los mejores momentos de {source}",
     "rank": "Eligiendo los mejores clips de {source}",
     "render": "Editando el clip {clip}",
@@ -36,7 +37,8 @@ VERBS = {
 
 # Cómo se nombra lo que espera en cola ("En cola: 3 clips por editar · 2 subidas programadas").
 QUEUE_NAMES = {
-    "source_import": "videos por bajar", "transcribe": "videos por transcribir", "analyze": "videos por analizar",
+    "source_import": "videos por bajar", "transcribe": "videos por transcribir",
+    "retranscribe": "transcripciones por rehacer", "analyze": "videos por analizar",
     "rank": "videos por puntuar", "render": "clips por editar", "inspect": "clips por revisar",
     "translate_clip": "clips por traducir", "publish": "subidas programadas", "cr_submit": "envíos a Content Rewards",
     "verify_upload": "subidas por comprobar", "metrics": "lecturas de vistas", "autopilot": "planificaciones",

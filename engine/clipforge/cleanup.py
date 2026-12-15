@@ -159,12 +159,16 @@ def run_cleanup(state, now: datetime | None = None, *, tmp_dir: Path | None = No
             done = sv.status not in BUSY_SOURCE and sv.id not in busy_sources
             if done and (not camp_ok or now - created >= keep_source):
                 _safe_delete(p, media, report, "source")
+                tj = p.with_suffix(".transcript.json")
+                if tj.exists():
+                    _safe_delete(tj, media, report, "source")
                 sv.path = None
                 # Sin el video original ya no se pueden editar sus candidatos.
                 for c in db.scalars(select(Clip).where(Clip.source_id == sv.id, Clip.status == "candidate")):
                     c.status = "expired"
             else:
                 referenced.add(_key(p))
+                referenced.add(_key(p.with_suffix(".transcript.json")))
 
     ref_names = {k.rsplit(os.sep, 1)[-1].lower() for k in referenced}
     # Sueltos: archivos de media que nadie usa (restos de reintentos, zips a medias...).
