@@ -2,7 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import {
     api, ApiError, clearToken, getToken, saveToken,
-    type AccountRow, type AuditRow, type ClipDetail, type ClipRow, type InboxRow, type JobRow, type Overview,
+    type AccountRow, type Board, type BoardAccount, type Activity, type AuditRow, type ClipDetail, type ClipRow, type InboxRow, type JobRow, type Overview,
     type PubRow, type SourceRow, type TemplateRow, type CampaignRow, type CampaignDetail, type TrendsData, type AutopilotData, type EarningsData,
   } from '#lib/api.ts';
 
@@ -18,6 +18,8 @@
 
   let overview = $state<Overview | null>(null);
   let accounts = $state<AccountRow[]>([]);
+  let board = $state<Board | null>(null);
+  let activity = $state<Activity | null>(null);
   let jobs = $state<JobRow[]>([]);
   let pubs = $state<PubRow[]>([]);
   let audit = $state<{ intact: boolean; events: AuditRow[] } | null>(null);
@@ -52,10 +54,34 @@
       : overview?.dry_run ? 'bg-warn' : 'bg-ok',
   );
   const moodSub = $derived(
-    mood === 'working' ? `${overview?.jobs.running ?? 0} trabajo(s) en curso`
+    mood === 'working' ? (activity?.running.length ? activity.running.map((r) => `${r.text} (${since(r.since)})`).join(' · ') : `${overview?.jobs.running ?? 0} trabajo(s) en curso`)
       : mood === 'alert' ? `${overview?.jobs.dead ?? 0} trabajo(s) fallaron · revisa Actividad`
-      : overview?.dry_run ? 'Modo ensayo: no publica nada real' : 'Esperando trabajo',
+      : overview?.dry_run ? 'Modo ensayo: no publica nada real'
+      : activity?.next ? `Lo próximo: ${activity.next}` : 'Esperando trabajo',
   );
+  const queueText = $derived(
+    activity?.queued.length ? 'En cola: ' + activity.queued.slice(0, 4).map((q) => `${q.count} ${q.text}`).join(' · ') : '',
+  );
+  function since(iso: string): string {
+    const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+    return s < 60 ? `hace ${s} s` : `hace ${Math.round(s / 60)} min`;
+  }
+  function hourText(iso: string | null): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    const today = new Date();
+    const tomorrow = new Date(); tomorrow.setDate(today.getDate() + 1);
+    const day = d.toDateString() === today.toDateString() ? 'hoy' : d.toDateString() === tomorrow.toDateString() ? 'mañana'
+      : d.toLocaleDateString('es-DO', { weekday: 'short', day: 'numeric' });
+    return `${day} ${d.toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' })}`;
+  }
+  const STATE_STYLE: Record<BoardAccount['state'], string> = {
+    ok: 'text-ok border-ok/40 bg-ok/10', full: 'text-muted border-line bg-panel2', idle: 'text-warn border-warn/40 bg-warn/10',
+    starving: 'text-warn border-warn/40 bg-warn/10', stopped: 'text-bad border-bad/40 bg-bad/10', off: 'text-bad border-bad/40 bg-bad/10',
+  };
+  const STATE_LABEL: Record<BoardAccount['state'], string> = {
+    ok: 'Al día', full: 'Hecho por hoy', idle: 'Sin campaña', starving: 'Preparando clip', stopped: 'Frenada', off: 'Apagada',
+  };
 
   const nav: { id: Tab; label: string; admin?: boolean }[] = [
     { id: 'inicio', label: 'Inicio' },
@@ -74,6 +100,8 @@
     if (!token) return;
     try {
       overview = await api<Overview>('/api/overview');
+      activity = await api<Activity>('/api/activity/now');
+      if (tab === 'cuentas' || tab === 'inicio') board = await api<Board>('/api/accounts/board');
       [accounts, jobs, pubs, sources, clips] = await Promise.all([
         api<AccountRow[]>('/api/accounts'),
         api<JobRow[]>('/api/jobs?limit=30'),
@@ -534,7 +562,8 @@
           </span>
           <div class="flex flex-col">
             <span class="font-semibold">{moodTitle}</span>
-            <span class="text-[13px] text-muted">{moodSub}</span>
+            <span class="max-w-[46ch] text-[13px] text-muted">{moodSub}</span>
+            {#if queueText}<span class="max-w-[46ch] text-[12px] text-muted/80">{queueText}</span>{/if}
           </div>
         </div>
       </header>
@@ -1143,14 +1172,63 @@
       {#if tab === 'cuentas'}
         <section class="{panel} flex flex-col gap-3">
           <h2 class="font-semibold">Cuentas</h2>
-          {#each accounts as a (a.id)}
-            <div class="flex items-center justify-between rounded-xl border border-[#2A2840] bg-[#191830] px-3 py-2.5">
-              <span><span class="mr-2 rounded-md bg-panel2 px-2 py-0.5 text-xs uppercase text-lilac">{a.platform}</span>{a.handle}</span>
-              <span class="text-sm {a.status === 'active' ? 'text-ok' : 'text-warn'}">{statusText[a.status] ?? a.status}</span>
+          {#if board?.alerts.length}
+            <div class="rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn" role="status">
+              {#each board.alerts as al}<p>⚠ {al}</p>{/each}
+            </div>
+          {/if}
+          {#if board}
+            <div class="grid gap-3 md:grid-cols-2">
+              {#each board.accounts as a (a.id)}
+                <div class="flex flex-col gap-2 rounded-xl border border-[#2A2840] bg-[#191830] p-3.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="flex min-w-0 items-center gap-2">
+                      <span class="rounded-md bg-panel2 px-2 py-0.5 text-xs uppercase text-lilac">{a.platform}</span>
+                      <span class="truncate font-semibold">{a.handle}</span>
+                    </span>
+                    <span class="shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-semibold {STATE_STYLE[a.state]}">{STATE_LABEL[a.state]}</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span class="rounded-full border border-cyan/40 bg-cyan/10 px-2 py-0.5 text-cyan">{a.topic ? (TOPIC_NAMES[a.topic] ?? a.topic) : 'Sin tema'}</span>
+                    {#each a.campaigns as c (c.id)}
+                      <span class="rounded-full border border-line px-2 py-0.5 {c.manual_pending ? 'text-warn' : 'text-muted'}" title={c.manual_pending ? 'Espera que marques sus tareas manuales' : ''}>{c.name}{c.manual_pending ? ' ⏳' : ''}</span>
+                    {:else}
+                      <span class="text-muted">Sin campañas de su tema</span>
+                    {/each}
+                  </div>
+                  <div class="flex items-center gap-3">
+                    <div class="flex gap-1" aria-label="Subidas de hoy">
+                      {#each Array(Math.max(a.cap, a.today_planned)) as _, i (i)}
+                        <span class="h-2.5 w-7 rounded-full {i < a.today ? 'bg-ok' : i < a.today_planned ? 'bg-cyan/60' : 'bg-panel2'}"></span>
+                      {/each}
+                    </div>
+                    <span class="text-sm"><b>{a.today}</b> de {a.cap} subidos hoy{a.today_planned > a.today ? ` · ${a.today_planned - a.today} programado` : ''}</span>
+                  </div>
+                  <div class="text-sm">
+                    {#if a.next}
+                      <p>⏰ Próxima subida: <b>{hourText(a.next.at)}</b> {a.next.clip_ready ? '· clip listo ✓' : '· clip editándose'}</p>
+                      <p class="truncate text-muted">“{a.next.title}”{a.next.campaign ? ` · ${a.next.campaign}` : ''}</p>
+                    {:else if a.next_window}
+                      <p>⏰ Próxima ventana: <b>{hourText(a.next_window)}</b> · {a.ready_clips} clip(s) listos para ella</p>
+                    {/if}
+                    <p class="text-[13px] {a.state === 'ok' || a.state === 'full' ? 'text-muted' : 'text-warn'}">{a.why}</p>
+                    {#if a.last_url}
+                      <p class="text-[13px] text-muted">Último: <a class="text-cyan underline" href={a.last_url} target="_blank" rel="noopener noreferrer">{hourText(a.last_published_at)}</a></p>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
             </div>
           {:else}
-            <p class="text-sm text-muted">Aún no hay cuentas conectadas.</p>
-          {/each}
+            {#each accounts as a (a.id)}
+              <div class="flex items-center justify-between rounded-xl border border-[#2A2840] bg-[#191830] px-3 py-2.5">
+                <span><span class="mr-2 rounded-md bg-panel2 px-2 py-0.5 text-xs uppercase text-lilac">{a.platform}</span>{a.handle}</span>
+                <span class="text-sm {a.status === 'active' ? 'text-ok' : 'text-warn'}">{statusText[a.status] ?? a.status}</span>
+              </div>
+            {:else}
+              <p class="text-sm text-muted">Aún no hay cuentas conectadas.</p>
+            {/each}
+          {/if}
           {#if isAdmin}
             <div class="flex flex-wrap gap-2">
               <button class={btn} disabled={!overview?.setup?.youtube_app} onclick={() => connect('youtube')}>Conectar YouTube</button>
@@ -1158,6 +1236,27 @@
             </div>
           {/if}
         </section>
+        {#if board}
+          <section class="{panel} flex flex-col gap-3">
+            <h2 class="font-semibold">Temas: qué tienes cubierto</h2>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="text-left text-xs text-muted"><tr><th class="py-1.5 pr-3">Tema</th><th class="pr-3">Canales</th><th class="pr-3">Campañas unidas</th><th class="pr-3">Clips listos</th><th>Estado</th></tr></thead>
+                <tbody>
+                  {#each board.topics as t (t.topic)}
+                    <tr class="border-t border-[#2A2840] align-top">
+                      <td class="py-2 pr-3 font-semibold">{t.name}</td>
+                      <td class="py-2 pr-3 text-muted">{t.accounts.join(', ') || '—'}</td>
+                      <td class="py-2 pr-3">{t.joined.join(', ') || '—'}</td>
+                      <td class="py-2 pr-3">{t.ready_clips}</td>
+                      <td class="py-2 {t.covered ? 'text-ok' : 'text-warn'}">{t.covered ? '✓ ' : ''}{t.note}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        {/if}
         {#if isAdmin}
           <section class="{panel} flex flex-col gap-3">
             <h2 class="font-semibold">Enviador de Content Rewards</h2>

@@ -297,6 +297,7 @@ async def tick(state: AppState, notify=None, now: datetime | None = None) -> dic
                 refill.append(c.id)
     for cid in refill:
         state.queue.enqueue("render", {"clip_id": cid}, resource="cpu", max_attempts=3)
+    urgent = refill_starving(state, config, now)
     translations = queue_translations(state)
     decisions = plan(state, now, config)
     created = []
@@ -315,7 +316,7 @@ async def tick(state: AppState, notify=None, now: datetime | None = None) -> dic
         delay = max(timedelta(), d["slot"] - now)
         state.queue.enqueue("publish", {"publication_id": pub_id}, resource="net", delay=delay)
         created.append(pub_id)
-    return {"scheduled": created, "refill": refill, "translations": translations}
+    return {"scheduled": created, "refill": refill, "urgent_refill": urgent, "translations": translations}
 
 
 TRANSLATE_SCORE = 75
@@ -344,3 +345,158 @@ def queue_translations(state: AppState, limit: int = 2) -> list[int]:
     for cid in out:
         state.queue.enqueue("translate_clip", {"clip_id": cid, "target": "en"}, resource="gpu", max_attempts=2)
     return out
+
+
+# ---------- tablero de cuentas y temas (para el dashboard) ----------
+
+def _served(acc: Account, camps: list[Campaign], assigned: set[str]) -> list[Campaign]:
+    from .campaigns.topics import account_accepts
+    return [c for c in camps if c.joined and account_accepts(acc.topic, c.topic, assigned)
+            and acc.platform in (c.platforms or [])]
+
+
+def _clip_lang(clip: Clip, src: SourceVideo | None) -> str:
+    return (clip.score_detail or {}).get("lang") or (src.language if src else None) or "es"
+
+
+def accounts_board(state: AppState, now: datetime | None = None) -> dict:
+    """Por cuenta: tema, campañas que publica, subidas de hoy / tope, próxima subida y si está parada.
+    Por tema: cuentas, campañas y clips listos, para ver qué tema no está cubierto."""
+    from .campaigns.topics import TOPICS
+    now = now or datetime.now(UTC)
+    config = load_config(state)
+    out_accounts: list[dict] = []
+    with state.sessions() as db:
+        all_accounts = db.scalars(select(Account).where(Account.status != "removed").order_by(Account.id)).all()
+        live = [a for a in all_accounts if a.status == "active" and a.autopilot]
+        assigned = {a.topic for a in live if a.topic}
+        camps = db.scalars(select(Campaign).where(Campaign.status == "active")).all()
+        camp_by_id = {c.id: c for c in camps}
+        pending_manual = {c.id for c in camps if c.joined and manual_pending(c.rules, c.brief_text or "",
+                                                                              has_material=True)}
+        sources = {s.id: s for s in db.scalars(select(SourceVideo))}
+        ready = db.scalars(select(Clip).where(Clip.status == "ready", Clip.score >= config["min_score"])).all()
+        taken: dict[int, set[int]] = {}
+        for p in db.scalars(select(Publication).where(Publication.clip_id.is_not(None),
+                                                      Publication.status != "failed")):
+            taken.setdefault(p.clip_id, set()).add(p.account_id)
+        brake = check_brake(state, config, now)
+        for acc in all_accounts:
+            lang = acc.language or "es"
+            start, end = day_bounds(now, lang)
+            when = func.coalesce(Publication.scheduled_at, Publication.published_at, Publication.created_at)
+            today = db.scalars(select(Publication).where(Publication.account_id == acc.id,
+                                                         Publication.status != "failed",
+                                                         when >= start, when < end)).all()
+            done_today = sum(p.status in ("published", "simulated") for p in today)
+            nxt = db.scalars(select(Publication).where(Publication.account_id == acc.id,
+                                                       Publication.status == "pending")
+                             .order_by(Publication.scheduled_at)).first()
+            last = db.scalars(select(Publication).where(Publication.account_id == acc.id,
+                                                        Publication.status.in_(["published", "simulated"]))
+                              .order_by(Publication.published_at.desc())).first()
+            cap = warmup_cap(acc, config, now)
+            served = _served(acc, camps, assigned)
+            usable = {c.id for c in served if c.id not in pending_manual}
+            avail = 0
+            for clip in ready:
+                src = sources.get(clip.source_id)
+                if acc.id in taken.get(clip.id, set()) or _clip_lang(clip, src) != lang:
+                    continue
+                if src and src.campaign_id in usable:
+                    avail += 1
+            # Estado en palabras: lo primero que explica por qué no sube.
+            if acc.status != "active":
+                state_, why = "off", "Cuenta desconectada: hay que volver a conectarla"
+            elif not acc.autopilot:
+                state_, why = "off", "Autopiloto apagado en esta cuenta"
+            elif brake.on:
+                state_, why = "stopped", "Autopiloto frenado: " + "; ".join(brake.reasons)
+            elif nxt is not None:
+                state_, why = "ok", "Tiene su próximo clip listo y programado"
+            elif len(today) >= cap:
+                state_, why = "full", f"Ya hizo sus {cap} subidas de hoy"
+            elif not served:
+                state_, why = "idle", "No hay campañas unidas de su tema"
+            elif not usable:
+                state_, why = "idle", "Sus campañas esperan que marques las tareas manuales"
+            elif avail == 0:
+                state_, why = "starving", "No hay clips listos de su tema: se están preparando"
+            else:
+                state_, why = "ok", "Esperando la próxima hora buena para programar"
+            earliest = now
+            if last and last.published_at:
+                earliest = max(now, _aware(last.published_at) + timedelta(minutes=acc.min_gap_minutes))
+            next_window = next_golden_slot(earliest, lang)
+            nxt_clip = db.get(Clip, nxt.clip_id) if nxt and nxt.clip_id else None
+            out_accounts.append({
+                "id": acc.id, "platform": acc.platform, "handle": acc.handle, "language": lang,
+                "topic": acc.topic, "autopilot": acc.autopilot, "status": acc.status,
+                "today": done_today, "today_planned": len(today), "cap": cap, "daily_cap": acc.daily_cap,
+                "campaigns": [{"id": c.id, "name": c.name, "manual_pending": c.id in pending_manual}
+                              for c in served],
+                "ready_clips": avail,
+                "next": None if nxt is None else {
+                    "at": _aware(nxt.scheduled_at).isoformat() if nxt.scheduled_at else None,
+                    "title": nxt.title, "clip_ready": bool(nxt_clip and nxt_clip.video_path),
+                    "campaign": camp_by_id[nxt.campaign_id].name if nxt.campaign_id in camp_by_id else None},
+                "next_window": next_window.isoformat() if state_ in ("ok", "starving") and nxt is None else None,
+                "last_published_at": _aware(last.published_at).isoformat() if last and last.published_at else None,
+                "last_url": last.url if last else None,
+                "state": state_, "why": why,
+            })
+        # Cobertura por tema.
+        topics = []
+        for key, name in TOPICS.items():
+            accs = [a for a in out_accounts if a["topic"] == key and a["autopilot"] and a["status"] == "active"]
+            joined = [c for c in camps if c.joined and (c.topic or "general") == key]
+            open_ = [c for c in camps if not c.joined and (c.topic or "general") == key]
+            clips_ready = sum(1 for clip in ready if (sources.get(clip.source_id) and sources[clip.source_id].campaign_id
+                              and (camp_by_id.get(sources[clip.source_id].campaign_id) is not None)
+                              and (camp_by_id[sources[clip.source_id].campaign_id].topic or "general") == key))
+            if joined and not accs:
+                note = "Tiene campañas pero ningún canal: sus clips van a los canales General"
+            elif accs and not joined:
+                note = f"Sin campañas unidas ({len(open_)} disponibles para unirte)" if open_ else "Sin campañas unidas"
+            elif not accs and not joined:
+                note = f"Sin cubrir ({len(open_)} campañas disponibles)" if open_ else "Sin cubrir"
+            else:
+                note = "Cubierto"
+            topics.append({"topic": key, "name": name, "accounts": [a["handle"] for a in accs],
+                           "joined": [c.name for c in joined], "available": len(open_),
+                           "ready_clips": clips_ready, "covered": bool(accs and joined), "note": note})
+    alerts = [f"{a['handle']}: {a['why']}" for a in out_accounts
+              if a["state"] in ("stopped", "starving") or (a["state"] == "off" and a["status"] != "active")]
+    return {"accounts": out_accounts, "topics": topics, "alerts": alerts, "now": now.isoformat()}
+
+
+PER_ACCOUNT_READY = 2
+
+
+def refill_starving(state: AppState, config: dict, now: datetime) -> list[int]:
+    """Que cada cuenta tenga su clip hecho ANTES de su hora: si una cuenta activa no tiene clips listos
+    de sus campañas, se editan ya (con prioridad) los mejores candidatos de esas campañas."""
+    board = accounts_board(state, now)
+    picked: list[int] = []
+    with state.sessions.begin() as db:
+        sources = {s.id: s for s in db.scalars(select(SourceVideo))}
+        for a in board["accounts"]:
+            if a["state"] != "starving" or a["ready_clips"] >= PER_ACCOUNT_READY:
+                continue
+            camp_ids = {c["id"] for c in a["campaigns"] if not c["manual_pending"]}
+            if not camp_ids:
+                continue
+            need = PER_ACCOUNT_READY - a["ready_clips"]
+            for c in db.scalars(select(Clip).where(Clip.status == "candidate", Clip.score >= config["min_score"])
+                                .order_by(Clip.score.desc())):
+                src = sources.get(c.source_id)
+                if not src or src.campaign_id not in camp_ids or c.id in picked:
+                    continue
+                c.status = "rendering"
+                picked.append(c.id)
+                need -= 1
+                if need <= 0:
+                    break
+    for cid in picked:
+        state.queue.enqueue("render", {"clip_id": cid}, resource="cpu", priority=20, max_attempts=3)
+    return picked

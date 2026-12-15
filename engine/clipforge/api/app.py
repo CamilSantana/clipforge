@@ -379,6 +379,16 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
             "setup": setup if device.scope == "admin" else None,
         }
 
+    @app.get("/api/accounts/board")
+    def accounts_board_route(st: StateDep, _: ViewerDep) -> dict:
+        from ..autopilot import accounts_board
+        return accounts_board(st)
+
+    @app.get("/api/activity/now")
+    def activity_now(st: StateDep, _: ViewerDep) -> dict:
+        from ..activity import now_doing
+        return now_doing(st)
+
     @app.get("/api/accounts")
     def list_accounts(st: StateDep, _: ViewerDep) -> list[dict]:
         with st.sessions() as db:

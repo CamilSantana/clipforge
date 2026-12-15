@@ -27,6 +27,8 @@ class Worker:
         self.handlers: dict[str, Handler] = {}
         self.paused = False
         self._stop = asyncio.Event()
+        # Lo que se está haciendo ahora mismo, por recurso (para que el dashboard lo diga con palabras).
+        self.current: dict[str, dict[str, Any]] = {}
 
     def register(self, kind: str, handler: Handler) -> None:
         self.handlers[kind] = handler
@@ -46,6 +48,9 @@ class Worker:
             if job is None:
                 continue
             handler = self.handlers.get(job.kind)
+            from datetime import UTC, datetime
+            self.current[resource] = {"job_id": job.id, "kind": job.kind, "payload": dict(job.payload or {}),
+                                      "since": datetime.now(UTC).isoformat()}
             try:
                 if handler is None:
                     raise PermanentError(f"No hay manejador para '{job.kind}'")
@@ -57,6 +62,8 @@ class Worker:
             except Exception as exc:  # noqa: BLE001 - se registra y se reintenta
                 log.exception("Trabajo %s falló", job.id)
                 self.queue.fail(job.id, f"{type(exc).__name__}: {exc}")
+            finally:
+                self.current.pop(resource, None)
             done += 1
         return done
 

@@ -63,6 +63,20 @@ export type PubRow = {
   dry_run: boolean; platform: string; account: string; created_at: string;
 };
 export type AccountRow = { id: number; platform: string; handle: string; language: string; status: string; daily_cap: number };
+export type BoardAccount = {
+  id: number; platform: string; handle: string; language: string; topic: string | null; autopilot: boolean; status: string;
+  today: number; today_planned: number; cap: number; daily_cap: number;
+  campaigns: { id: number; name: string; manual_pending: boolean }[]; ready_clips: number;
+  next: { at: string | null; title: string; clip_ready: boolean; campaign: string | null } | null;
+  next_window: string | null; last_published_at: string | null; last_url: string | null;
+  state: 'ok' | 'full' | 'idle' | 'starving' | 'stopped' | 'off'; why: string;
+};
+export type BoardTopic = { topic: string; name: string; accounts: string[]; joined: string[]; available: number; ready_clips: number; covered: boolean; note: string };
+export type Board = { accounts: BoardAccount[]; topics: BoardTopic[]; alerts: string[]; now: string };
+export type Activity = {
+  running: { resource: string; resource_name: string; kind: string; text: string; since: string }[];
+  queued: { kind: string; count: number; text: string }[]; next: string | null; paused: boolean;
+};
 export type JobRow = { id: number; kind: string; resource: string; status: string; attempts: number; last_error: string | null; result?: Record<string, unknown> | null; created_at: string };
 export type AuditRow = { id: number; at: string; actor: string; action: string; detail: Record<string, unknown> };
 export type SourceRow = {
