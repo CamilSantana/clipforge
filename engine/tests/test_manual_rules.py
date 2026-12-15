@@ -199,3 +199,17 @@ def test_full_brief_drops_site_header_and_reads_doc(state):
     with state.sessions() as db:
         b = db.query(Campaign).one().brief_text
     assert "fenrirbrainx" not in b and "Footage: approved folder" in b and "FOLDER12345" in b
+
+
+def test_negated_rules_are_not_tasks():
+    from clipforge.campaigns.manual import manual_rules
+    ow = ("Launch date: Dec 7 ✔ You do not need a dedicated page for this campaign. You can post on any page. "
+          "Clip the trailer from https://drive.google.com/drive/folders/abc")
+    assert not any("dedicadas" in t for t in manual_rules({}, ow))
+    mcoc = ("Post from a gaming account: most of your recent posts should be about games. New accounts are fine. "
+            "Questions? Ask in the BloxClips Discord, linked at the bottom. https://drive.google.com/drive/folders/x")
+    tasks = manual_rules({}, mcoc)
+    assert not any("dedicadas" in t or "Discord" in t for t in tasks)
+    bb = "Post them across dedicated Backyard Breaks pages. Join our Discord to get the clips. https://drive.google.com/drive/folders/y"
+    tasks = manual_rules({}, bb)
+    assert any("dedicadas" in t for t in tasks) and any("Discord" in t for t in tasks)

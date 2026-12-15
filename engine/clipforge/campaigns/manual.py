@@ -13,12 +13,13 @@ import re
 CHECKS: list[tuple[str, str]] = [
     (r"link in (?:your )?bio|in (?:your |the )?bio\b|en (?:tu |la )?bio\b|biograf",
      "Poner en la bio de tus cuentas lo que pide la campaña (Instagram no deja cambiarla por API)."),
-    (r"dedicated (?:page|account)s?|new (?:page|account)s?|fan ?page|cuentas? dedicad|p[aá]ginas? dedicad|new pages",
+    (r"dedicated (?:[\w'&-]+ ){0,3}(?:page|account)s?|new (?:page|account)s?|fan ?page|cuentas? dedicad|p[aá]ginas? dedicad|new pages",
      "Usar cuentas dedicadas solo a esta campaña: elige o crea las cuentas y asígnalas."),
     (r"(?:official|specified|campaign) (?:sound|audio)|set (?:each clip|it) to the (?:official )?sound|"
      r"sonido oficial|audio oficial|usar el sonido",
      "Usar el sonido oficial dentro de la app (TikTok/Instagram); no se puede poner por API."),
-    (r"\bdiscord\b", "Unirte al Discord de la campaña si lo exige."),
+    (r"(?:join|unirte a?l?|únete a?l?)\s+(?:our |the |el |nuestro )?[\w ]{0,20}discord|discord (?:is )?(?:required|obligatorio)|must [\w ]{0,30}discord",
+     "Unirte al Discord de la campaña, que lo exige."),
     (r"requires? (?:an )?application|apply (?:to|for)|solicitar acceso|requiere solicitar",
      "Solicitar acceso a la campaña en la plataforma y esperar a que te acepten."),
     (r"\bshield\b|screen ?record|grabaci[oó]n de pantalla",
@@ -39,13 +40,29 @@ CHECKS: list[tuple[str, str]] = [
 MATERIAL_TASK = "Pasar el material de la campaña a ClipForge (bandeja o enlace), si no está en un canal del brief."
 
 
+# Frases que anulan una regla en la misma oración ("You do not need a dedicated page", "New accounts are fine").
+NEGATION = re.compile(r"do not need|don't need|doesn't need|not required|no need|not necessary|(?:is|are) fine|"
+                      r"you can post on any|questions\?|ask in|no hace falta|no necesitas|no es necesari", re.I)
+
+
+def _requires(pat: str, text: str) -> bool:
+    """True si el patrón aparece en alguna oración que no lo niega."""
+    for m in re.finditer(pat, text, re.I):
+        start = max(text.rfind(c, 0, m.start()) for c in ".!?\n✔•") + 1
+        ends = [i for i in (text.find(c, m.end()) for c in ".!?\n✔•") if i != -1]
+        sentence = text[start: min(ends) if ends else len(text)]
+        if not NEGATION.search(sentence):
+            return True
+    return False
+
+
 def manual_rules(rules: dict | None, brief: str, joined_material: bool = False) -> list[str]:
     """Lista de tareas para limo, sin duplicados y en orden."""
     rules = rules or {}
     low = (brief or "").lower()
     out: list[str] = []
     for pat, task in CHECKS:
-        if re.search(pat, low, re.I) and task not in out:
+        if _requires(pat, low) and task not in out:
             out.append(task)
     # Sin canales autorizados ni enlaces de material: no hay de dónde sacar clips.
     from .material import material_links
