@@ -376,6 +376,8 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
                                                                               has_material=True)}
         sources = {s.id: s for s in db.scalars(select(SourceVideo))}
         ready = db.scalars(select(Clip).where(Clip.status == "ready", Clip.score >= config["min_score"])).all()
+        pipeline = db.scalars(select(Clip).where(Clip.status.in_(["rendering", "inspecting"])
+                                                 | ((Clip.status == "candidate") & (Clip.score >= config["min_score"])))).all()
         taken: dict[int, set[int]] = {}
         for p in db.scalars(select(Publication).where(Publication.clip_id.is_not(None),
                                                       Publication.status != "failed")):
@@ -425,7 +427,12 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
                 state_, why = "waiting", ("Esperando que marques \"Ya las hice\" en: "
                                           + ", ".join(c.name for c in served if c.id in pending_manual))
             elif avail == 0:
-                state_, why = "starving", "No hay clips listos de su tema: se están preparando"
+                in_work = sum(1 for c in pipeline if sources.get(c.source_id)
+                              and sources[c.source_id].campaign_id in usable)
+                state_, why = "starving", ("No hay clips listos de su tema: se están preparando" if in_work else
+                                           "Ya se usó todo el material de " + ", ".join(c.name for c in served
+                                                                                       if c.id in usable)
+                                           + ": esperando material nuevo de la campaña")
             else:
                 state_, why = "ok", "Esperando la próxima hora buena para programar"
             earliest = now
