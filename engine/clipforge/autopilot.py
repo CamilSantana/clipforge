@@ -410,6 +410,9 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
                 state_, why = "off", "Cuenta desconectada: hay que volver a conectarla"
             elif not acc.autopilot:
                 state_, why = "off", "Autopiloto apagado en esta cuenta"
+            elif not publisher_ready(state, acc.platform):
+                state_, why = "off", ("Instagram espera el almacenamiento R2 de Cloudflare (pendiente)"
+                                      if acc.platform == "instagram" else "Esta plataforma aún no publica")
             elif brake.on:
                 state_, why = "stopped", "Autopiloto frenado: " + "; ".join(brake.reasons)
             elif nxt is not None:
@@ -419,7 +422,8 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
             elif not served:
                 state_, why = "idle", "No hay campañas unidas de su tema"
             elif not usable:
-                state_, why = "idle", "Sus campañas esperan que marques las tareas manuales"
+                state_, why = "waiting", ("Esperando que marques \"Ya las hice\" en: "
+                                          + ", ".join(c.name for c in served if c.id in pending_manual))
             elif avail == 0:
                 state_, why = "starving", "No hay clips listos de su tema: se están preparando"
             else:
@@ -454,7 +458,13 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
             clips_ready = sum(1 for clip in ready if (sources.get(clip.source_id) and sources[clip.source_id].campaign_id
                               and (camp_by_id.get(sources[clip.source_id].campaign_id) is not None)
                               and (camp_by_id[sources[clip.source_id].campaign_id].topic or "general") == key))
-            if joined and not accs:
+            serving = [a for a in accs if a["campaigns"]]
+            waiting = [a for a in accs if a["state"] == "waiting"]
+            if joined and accs and not serving:
+                note = "Sus campañas no pagan en las plataformas de estos canales"
+            elif waiting and len(waiting) == len(accs):
+                note = "Esperando que marques las tareas manuales de sus campañas"
+            elif joined and not accs:
                 note = "Tiene campañas pero ningún canal: sus clips van a los canales General"
             elif accs and not joined:
                 note = f"Sin campañas unidas ({len(open_)} disponibles para unirte)" if open_ else "Sin campañas unidas"
@@ -464,9 +474,10 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
                 note = "Cubierto"
             topics.append({"topic": key, "name": name, "accounts": [a["handle"] for a in accs],
                            "joined": [c.name for c in joined], "available": len(open_),
-                           "ready_clips": clips_ready, "covered": bool(accs and joined), "note": note})
+                           "ready_clips": clips_ready, "covered": bool(serving) and not (waiting and len(waiting) == len(accs)),
+                           "note": note})
     alerts = [f"{a['handle']}: {a['why']}" for a in out_accounts
-              if a["state"] in ("stopped", "starving") or (a["state"] == "off" and a["status"] != "active")]
+              if a["state"] in ("stopped", "starving", "waiting") or (a["state"] == "off" and a["status"] != "active")]
     return {"accounts": out_accounts, "topics": topics, "alerts": alerts, "now": now.isoformat()}
 
 

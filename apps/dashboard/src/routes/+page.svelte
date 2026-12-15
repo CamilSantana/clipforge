@@ -76,11 +76,11 @@
     return `${day} ${d.toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' })}`;
   }
   const STATE_STYLE: Record<BoardAccount['state'], string> = {
-    ok: 'text-ok border-ok/40 bg-ok/10', full: 'text-muted border-line bg-panel2', idle: 'text-warn border-warn/40 bg-warn/10',
+    ok: 'text-ok border-ok/40 bg-ok/10', full: 'text-muted border-line bg-panel2', idle: 'text-warn border-warn/40 bg-warn/10', waiting: 'text-warn border-warn/40 bg-warn/10',
     starving: 'text-warn border-warn/40 bg-warn/10', stopped: 'text-bad border-bad/40 bg-bad/10', off: 'text-bad border-bad/40 bg-bad/10',
   };
   const STATE_LABEL: Record<BoardAccount['state'], string> = {
-    ok: 'Al día', full: 'Hecho por hoy', idle: 'Sin campaña', starving: 'Preparando clip', stopped: 'Frenada', off: 'Apagada',
+    ok: 'Al día', full: 'Hecho por hoy', idle: 'Sin campaña', waiting: 'Te espera', starving: 'Preparando clip', stopped: 'Frenada', off: 'Apagada',
   };
 
   const nav: { id: Tab; label: string; admin?: boolean }[] = [
@@ -1202,7 +1202,7 @@
                         <span class="h-2.5 w-7 rounded-full {i < a.today ? 'bg-ok' : i < a.today_planned ? 'bg-cyan/60' : 'bg-panel2'}"></span>
                       {/each}
                     </div>
-                    <span class="text-sm"><b>{a.today}</b> de {a.cap} subidos hoy{a.today_planned > a.today ? ` · ${a.today_planned - a.today} programado` : ''}</span>
+                    <span class="text-sm"><b>{a.today}</b> de {a.cap} subidos hoy{a.today_planned > a.today ? ` · ${a.today_planned - a.today} programado` : ''}{a.cap < a.daily_cap ? ` · calentando, sube a ${a.daily_cap}` : ''}</span>
                   </div>
                   <div class="text-sm">
                     {#if a.next}

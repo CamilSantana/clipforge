@@ -69,7 +69,7 @@ export type BoardAccount = {
   campaigns: { id: number; name: string; manual_pending: boolean }[]; ready_clips: number;
   next: { at: string | null; title: string; clip_ready: boolean; campaign: string | null } | null;
   next_window: string | null; last_published_at: string | null; last_url: string | null;
-  state: 'ok' | 'full' | 'idle' | 'starving' | 'stopped' | 'off'; why: string;
+  state: 'ok' | 'full' | 'idle' | 'waiting' | 'starving' | 'stopped' | 'off'; why: string;
 };
 export type BoardTopic = { topic: string; name: string; accounts: string[]; joined: string[]; available: number; ready_clips: number; covered: boolean; note: string };
 export type Board = { accounts: BoardAccount[]; topics: BoardTopic[]; alerts: string[]; now: string };
