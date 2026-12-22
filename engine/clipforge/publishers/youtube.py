@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
+API_URL = "https://www.googleapis.com/youtube/v3"
 CHUNK = 8 * 1024 * 1024  # múltiplo de 256 KB, como pide Google
 
 
@@ -26,7 +28,7 @@ class UploadRequest:
     title: str
     description: str
     synthetic_media: bool = False
-    category_id: str = "20"  # Gaming
+    category_id: str = "24"  # Entretenimiento
     privacy: str = "public"
     language: str | None = None  # "en"/"es": idioma del título/descripción (público al que se muestra)
     audio_language: str | None = None  # idioma real del audio del clip
@@ -76,6 +78,30 @@ async def upload(http: httpx.AsyncClient, token: str, req: UploadRequest) -> dic
                 continue
             raise YouTubeError(f"La subida se cortó ({resp.status_code})")
     raise YouTubeError("YouTube no confirmó la subida")
+
+
+async def find_recent(http: httpx.AsyncClient, token: str, title: str, since: datetime) -> str | None:
+    """Id del video con ese título subido al canal desde `since` (para no repetir una subida cortada).
+    Si no se puede comprobar, lanza: es preferible reintentar luego que publicar dos veces."""
+    headers = {"Authorization": f"Bearer {token}"}
+    r = await http.get(f"{API_URL}/channels", params={"part": "contentDetails", "mine": "true"}, headers=headers)
+    r.raise_for_status()
+    items = r.json().get("items", [])
+    if not items:
+        return None
+    uploads = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    r = await http.get(f"{API_URL}/playlistItems", headers=headers,
+                       params={"part": "snippet", "playlistId": uploads, "maxResults": 20})
+    if r.status_code == 404:  # canal sin ningún video todavía
+        return None
+    r.raise_for_status()
+    start = (since if since.tzinfo else since.replace(tzinfo=UTC)) - timedelta(minutes=5)
+    for it in r.json().get("items", []):
+        snip = it["snippet"]
+        when = datetime.fromisoformat(snip["publishedAt"].replace("Z", "+00:00"))
+        if when >= start and " ".join(snip["title"].split()) == " ".join(title[:100].split()):
+            return snip["resourceId"]["videoId"]
+    return None
 
 
 async def video_status(http: httpx.AsyncClient, token: str, video_id: str) -> dict:

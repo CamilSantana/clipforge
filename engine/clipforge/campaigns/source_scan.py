@@ -12,9 +12,10 @@ from sqlalchemy import select
 
 from ..audit import record
 from ..clips import platform
+from ..control import load_control, source_in_use
 from . import material
 from ..state import AppState
-from ..storage.models import Campaign, Clip, SourceVideo
+from ..storage.models import Account, Campaign, Clip, SourceVideo
 
 PER_CAMPAIGN = 3
 # No bajar más material si la campaña ya tiene bastante esperando: ahorra disco y GPU.
@@ -33,9 +34,13 @@ def _backlog(db, cid: int) -> tuple[int, int]:
 
 
 async def scan(state: AppState, *, extractor=platform.extract, folder_lister=material.drive_folder_videos) -> dict:
+    control = load_control(state)
     with state.sessions() as db:
+        accounts = db.scalars(select(Account).where(Account.status == "active")).all()
+        # Sin ninguna cuenta para esa web, bajar su material solo gastaría disco y GPU.
         camps = [(c.id, dict(c.rules or {}), c.brief_text or "") for c in db.scalars(
-            select(Campaign).where(Campaign.status == "active", Campaign.joined.is_(True)))]
+            select(Campaign).where(Campaign.status == "active", Campaign.joined.is_(True)))
+            if source_in_use(control, accounts, c.source)]
         known = {o for (o,) in db.execute(select(SourceVideo.origin))}
         backlog = {cid: _backlog(db, cid) for cid, _r, _b in camps}
     from ..cleanup import free_gb

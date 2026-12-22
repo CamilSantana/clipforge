@@ -106,6 +106,20 @@ def rank_campaign(c: dict, medians: dict[str, float], my_platforms: set[str],
     }
 
 
+def recent_snapshots(db, now: datetime | None = None) -> dict[int, list[tuple[datetime, float]]]:
+    """Gasto de las últimas 48 h de todas las campañas, en una sola consulta (la carrera de presupuesto no
+    mira más atrás; leer todo el historial campaña por campaña era lo que más cargaba el dashboard)."""
+    from sqlalchemy import select
+
+    from ..storage.models import BudgetSnapshot
+    since = (now or datetime.now(UTC)) - timedelta(hours=48)
+    out: dict[int, list[tuple[datetime, float]]] = {}
+    for cid, at, spent in db.execute(select(BudgetSnapshot.campaign_id, BudgetSnapshot.at, BudgetSnapshot.spent)
+                                     .where(BudgetSnapshot.at >= since).order_by(BudgetSnapshot.at)).all():
+        out.setdefault(cid, []).append((at, spent))
+    return out
+
+
 def median_views(db) -> dict[str, float]:
     """Mediana real de vistas por plataforma (con al menos 3 clips publicados)."""
     import statistics

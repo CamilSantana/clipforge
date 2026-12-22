@@ -21,6 +21,7 @@ import re
 from sqlalchemy import select
 
 from ..audit import record
+from ..control import account_block, assigned_topics, load_control, source_allowed
 from ..state import AppState
 from ..storage.models import Account, Campaign
 from .manual import MATERIAL_TASK, manual_rules
@@ -45,12 +46,22 @@ def _left(c: Campaign) -> float | None:
     return max(0.0, (c.budget_total or 0) - (c.budget_spent or 0))
 
 
-def candidates(state: AppState) -> list[dict]:
+SOURCE = "contentrewards"
+
+
+def _workers(db, state: AppState, control: dict) -> list[Account]:
+    """Cuentas que ahora mismo pueden publicar campañas de Content Rewards."""
     from ..autopilot import publisher_ready
+    return [a for a in db.scalars(select(Account).where(Account.status == "active", Account.autopilot.is_(True)))
+            if publisher_ready(state, a.platform) and account_block(control, a) is None
+            and source_allowed(control, a, SOURCE)]
+
+
+def candidates(state: AppState) -> list[dict]:
+    control = load_control(state)
     with state.sessions() as db:
-        accs = [a for a in db.scalars(select(Account).where(Account.status == "active", Account.autopilot.is_(True)))
-                if publisher_ready(state, a.platform)]
-        assigned = {a.topic for a in accs if a.topic}
+        accs = _workers(db, state, control)
+        assigned = assigned_topics(control, accs, SOURCE)
         camps = db.scalars(select(Campaign).where(Campaign.source == "contentrewards",
                                                   Campaign.status == "active")).all()
         langs = {a.language or "es" for a in accs}
@@ -124,9 +135,9 @@ async def run(state: AppState, notify=None, joiner=None) -> dict:
 
 
 def _joined_in(state: AppState, bucket: str) -> int:
+    control = load_control(state)
     with state.sessions() as db:
-        accs = db.scalars(select(Account).where(Account.status == "active", Account.autopilot.is_(True))).all()
-        assigned = {a.topic for a in accs if a.topic}
+        assigned = assigned_topics(control, _workers(db, state, control), SOURCE)
         n = 0
         for c in db.scalars(select(Campaign).where(Campaign.source == "contentrewards", Campaign.joined.is_(True),
                                                    Campaign.status == "active")):

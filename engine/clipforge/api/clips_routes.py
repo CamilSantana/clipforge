@@ -19,6 +19,7 @@ from ..audit import record
 from ..clips import platform
 from ..clips.sources import VIDEO_EXT, SourceError, normalize_url
 from ..clips.templates import BUILTIN
+from ..control import account_block, load_control
 from ..state import AppState
 from ..campaigns.compliance import check
 from ..campaigns.rules import Rules
@@ -221,6 +222,8 @@ def register_clip_routes(app: FastAPI, state: AppState) -> None:
                 raise HTTPException(404, "Clip o cuenta inexistente")
             if clip.status != "ready" or not clip.video_path:
                 raise HTTPException(409, "Solo se publican clips que pasaron el inspector")
+            if reason := account_block(load_control(st), account):
+                raise HTTPException(409, f"Esta cuenta no puede publicar ahora: {reason}")
             if body.format == "reel" and account.platform != "instagram":
                 raise HTTPException(422, "Reel solo es para Instagram")
             if body.format in {"short", "normal"} and account.platform != "youtube":

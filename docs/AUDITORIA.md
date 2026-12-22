@@ -20,6 +20,11 @@ Referencia: OWASP Top 10 2021 y ASVS nivel 2. Fecha: 2026-12-10.
 | A04 Briefs | El brief es texto ajeno: reglas por expresiones regulares + IA con esquema JSON y saneado (tamaños, formatos de hashtag) | Hecho (fase 3) |
 | LLM | La transcripción se trata como datos; respuesta validada con esquema JSON; Ollama solo en 127.0.0.1 | Hecho (fase 2) |
 
+| A01 Centro de control (v0.8.0) | Cambiar interruptores, cuentas y entregas exige ámbito admin; el móvil solo mira (pruebas incluidas) | Hecho |
+| A04 Ajustes de cuenta (v0.8.0) | Campos desconocidos rechazados; cambios en grupo todo o nada; el control se revalida al subir | Hecho |
+| A07 Desconectar (v0.8.0) | Borra de la bóveda los tokens de la cuenta y suelta sus subidas | Hecho |
+| A08 Auditoría simultánea (v0.8.0) | El registro toma el bloqueo de escritura antes de leer el último hash, para que dos hilos no rompan la cadena | Hecho |
+
 ## Pendientes conocidos
 
 - SSRF: entre la comprobación de DNS y la conexión hay una ventana (DNS rebinding); riesgo bajo porque el motor no tiene servicios internos expuestos además de Ollama, que solo acepta 127.0.0.1 y no se puede alcanzar por https.

@@ -26,12 +26,14 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 
 from .audit import record
+from .control import (BOTH, NOT_OUT, PLATFORMS, SOURCES, account_block, assigned_topics, load_control,
+                      release_conflicts, release_stuck, source_allowed, works_for)
 from .campaigns import radar
 from .campaigns.manual import manual_pending
 from .campaigns.compliance import check
 from .campaigns.rules import Rules
 from .state import AppState
-from .storage.models import Account, BudgetSnapshot, Campaign, Clip, Job, Publication, SourceVideo
+from .storage.models import Account, Campaign, Clip, Job, Publication, SourceVideo
 from .storage.secrets_repo import get_secret, put_secret
 
 log = logging.getLogger("clipforge.autopilot")
@@ -87,15 +89,20 @@ def _aware(dt: datetime | None) -> datetime | None:
 def check_brake(state: AppState, config: dict, now: datetime) -> Brake:
     reasons: list[str] = []
     with state.sessions() as db:
-        recent = db.scalars(select(Publication).where(Publication.auto.is_(True))
-                            .order_by(Publication.id.desc()).limit(config["brake_failures"])).all()
+        # Solo cuentan las que ya terminaron (una programada no es ni éxito ni fallo) y las del último día:
+        # sin ese límite, tres fallos dejaban el autopiloto frenado para siempre.
+        recent = [p for p in db.scalars(select(Publication).where(
+                      Publication.auto.is_(True), Publication.status.in_(["published", "simulated", "failed"]))
+                      .order_by(Publication.id.desc()).limit(config["brake_failures"]))
+                  if _aware(p.scheduled_at or p.created_at) >= now - timedelta(hours=24)]
         if len(recent) >= config["brake_failures"] and all(p.status == "failed" for p in recent):
             reasons.append(f"Las últimas {len(recent)} publicaciones automáticas fallaron")
         dead = db.scalar(select(func.count()).select_from(Job).where(
             Job.status == "dead", Job.kind == "publish", Job.finished_at >= now - timedelta(hours=24))) or 0
         if dead >= config["brake_failures"]:
             reasons.append(f"{dead} publicaciones murieron en 24 h")
-        last = db.scalars(select(Clip).where(Clip.status.in_(["ready", "discarded", "published"]))
+        last = db.scalars(select(Clip).where(Clip.status.in_(["ready", "discarded", "published"]),
+                                             Clip.created_at >= now - timedelta(days=3))
                           .order_by(Clip.id.desc()).limit(10)).all()
         if len(last) >= 10:
             rate = sum(c.status == "discarded" for c in last) / len(last)
@@ -159,8 +166,9 @@ def title_variant(title: str, n: int) -> str:
 def _campaign_values(db, mine: set[str]) -> dict[int, dict]:
     out = {}
     medians = radar.median_views(db)  # tus vistas reales; 1.100 mientras no haya datos
+    snapshots = radar.recent_snapshots(db)
     for c in db.scalars(select(Campaign).where(Campaign.status == "active")):
-        snaps = [(s.at, s.spent) for s in db.scalars(select(BudgetSnapshot).where(BudgetSnapshot.campaign_id == c.id))]
+        snaps = snapshots.get(c.id, [])
         data = {"status": c.status, "platforms": c.platforms, "cpm": c.cpm, "max_per_clip": c.max_per_clip,
                 "min_views": c.min_views, "budget_total": c.budget_total, "budget_spent": c.budget_spent,
                 "deadline": c.deadline, "rules": c.rules}
@@ -168,12 +176,21 @@ def _campaign_values(db, mine: set[str]) -> dict[int, dict]:
     return out
 
 
+def _works_campaign(acc: Account, camp: Campaign, assigned: dict[str | None, set[str]], control: dict) -> bool:
+    """¿La cuenta trabaja esta campaña? Por la web (Content Rewards / Clipeamos) y por el tema."""
+    from .campaigns.topics import account_accepts
+    source = camp.source if camp.source in SOURCES else None
+    return source_allowed(control, acc, source) and account_accepts(acc.topic, camp.topic, assigned[source])
+
+
 def plan(state: AppState, now: datetime | None = None, config: dict | None = None) -> list[dict]:
     now = now or datetime.now(UTC)
     config = config or load_config(state)
     decisions: list[dict] = []
+    control = load_control(state)
     with state.sessions() as db:
-        accounts = db.scalars(select(Account).where(Account.status == "active", Account.autopilot.is_(True))).all()
+        enabled = db.scalars(select(Account).where(Account.status == "active", Account.autopilot.is_(True))).all()
+        accounts = [a for a in enabled if account_block(control, a) is None]
         mine = {a.platform for a in accounts}
         camps = _campaign_values(db, mine)
         ready = [c for c in db.scalars(select(Clip).where(Clip.status.in_(["ready", "published"]),
@@ -188,25 +205,28 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
                                          Publication.scheduled_at >= now - PLATFORM_GAP)).all():
             busy.setdefault(plat, []).append(_aware(p.scheduled_at))
         taken: dict[int, list[int]] = {}
-        for p in db.scalars(select(Publication).where(Publication.clip_id.is_not(None),
-                                                      Publication.status != "failed")):
-            taken.setdefault(p.clip_id, []).append(p.account_id)
-        from .campaigns.topics import account_accepts
-        assigned = {a.topic for a in accounts if a.topic}
+        vetoed: set[tuple[int, int]] = set()  # (clip, cuenta) que no se repite
+        for p in db.scalars(select(Publication).where(Publication.clip_id.is_not(None))):
+            if p.status not in NOT_OUT:
+                taken.setdefault(p.clip_id, []).append(p.account_id)
+            elif p.status == "cancelled" or (p.status == "failed" and p.upload_started_at):
+                vetoed.add((p.clip_id, p.account_id))  # la quitó limo, o quizá sí llegó a subirse
+        # Un canal en pausa conserva su tema: sus campañas esperan, no se van a los canales General.
+        assigned = {src: assigned_topics(control, enabled, src) for src in (*SOURCES, None)}
         for acc in accounts:
             if not publisher_ready(state, acc.platform) and not state.settings.dry_run:
                 continue  # p. ej. Instagram hasta tener el hosting temporal en R2
             lang = acc.language or "es"
             start, end = day_bounds(now, lang)
             pubs_today = db.scalars(select(Publication).where(
-                Publication.account_id == acc.id, Publication.status != "failed",
+                Publication.account_id == acc.id, Publication.status.not_in(NOT_OUT),
                 func.coalesce(Publication.scheduled_at, Publication.created_at) >= start,
                 func.coalesce(Publication.scheduled_at, Publication.created_at) < end)).all()
             cap = warmup_cap(acc, config, now)
             if len(pubs_today) >= cap:
                 continue
             last = db.scalar(select(func.max(func.coalesce(Publication.scheduled_at, Publication.created_at)))
-                             .where(Publication.account_id == acc.id, Publication.status != "failed"))
+                             .where(Publication.account_id == acc.id, Publication.status.not_in(NOT_OUT)))
             earliest = max(now, (_aware(last) + timedelta(minutes=acc.min_gap_minutes)) if last else now)
             slot = next_golden_slot(earliest, lang)
             slot += timedelta(minutes=(acc.id * 7) % (JITTER_MAX + 1))  # "su" minuto dentro de la ventana
@@ -217,7 +237,7 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
             best = None
             for clip in ready:
                 owners = taken.get(clip.id, [])
-                if acc.id in owners:
+                if acc.id in owners or (clip.id, acc.id) in vetoed:
                     continue
                 if owners and (clip.score < DOUBLE_BET_SCORE or len(owners) >= 2):
                     continue
@@ -231,9 +251,9 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
                     v = camps.get(cid)
                     return bool(v and v["campaign"].joined and not manual_pending(
                         v["campaign"].rules, v["campaign"].brief_text or "", has_material=has_material))
-                def _topic_ok(cid: int) -> bool:  # cada canal solo publica campañas de su tema
+                def _topic_ok(cid: int) -> bool:  # su tema y la web para la que trabaja la cuenta
                     v = camps.get(cid)
-                    return bool(v) and account_accepts(acc.topic, v["campaign"].topic, assigned)
+                    return bool(v) and _works_campaign(acc, v["campaign"], assigned, control)
                 if src and src.campaign_id:
                     if not _ready(src.campaign_id, has_material=True) or not _topic_ok(src.campaign_id):
                         continue  # el material es de esa campaña: espera a que esté lista
@@ -271,6 +291,9 @@ def plan(state: AppState, now: datetime | None = None, config: dict | None = Non
 async def tick(state: AppState, notify=None, now: datetime | None = None) -> dict:
     now = now or datetime.now(UTC)
     config = load_config(state)
+    released = release_stuck(state, now)
+    with state.sessions.begin() as db:
+        released += release_conflicts(db, load_control(state), "autopilot")
     if not config["enabled"] or state.worker.paused:
         return {"skipped": "autopiloto apagado o en pausa"}
     brake = check_brake(state, config, now)
@@ -320,7 +343,8 @@ async def tick(state: AppState, notify=None, now: datetime | None = None) -> dic
         delay = max(timedelta(), d["slot"] - now)
         state.queue.enqueue("publish", {"publication_id": pub_id}, resource="net", delay=delay)
         created.append(pub_id)
-    return {"scheduled": created, "refill": refill, "urgent_refill": urgent, "translations": translations}
+    return {"scheduled": created, "refill": refill, "urgent_refill": urgent, "translations": translations,
+            "released": released}
 
 
 TRANSLATE_SCORE = 75
@@ -353,10 +377,53 @@ def queue_translations(state: AppState, limit: int = 2) -> list[int]:
 
 # ---------- tablero de cuentas y temas (para el dashboard) ----------
 
-def _served(acc: Account, camps: list[Campaign], assigned: set[str]) -> list[Campaign]:
-    from .campaigns.topics import account_accepts
-    return [c for c in camps if c.joined and account_accepts(acc.topic, c.topic, assigned)
-            and acc.platform in (c.platforms or [])]
+def _served(acc: Account, camps: list[Campaign], assigned: dict[str | None, set[str]], control: dict) -> list[Campaign]:
+    return [c for c in camps if c.joined and acc.platform in (c.platforms or [])
+            and _works_campaign(acc, c, assigned, control)]
+
+
+def _account_totals(db) -> dict[int, dict]:
+    """Por cuenta: publicados, vistas y ganancia estimada, en total y por web de campañas."""
+    from .learning import estimate_earnings
+    out: dict[int, dict] = {}
+    rows = db.execute(select(Publication, Account.platform, Campaign)
+                      .join(Account, Publication.account_id == Account.id)
+                      .outerjoin(Campaign, Publication.campaign_id == Campaign.id)
+                      .where(Publication.status == "published")).all()
+    for pub, platform, camp in rows:
+        earned = estimate_earnings(pub.views or 0, platform, camp) or 0.0
+        total = out.setdefault(pub.account_id, {**_ZERO, "by_source": {}})
+        for t in (total, total["by_source"].setdefault(camp.source if camp else "none", dict(_ZERO))):
+            t["published"] += 1
+            t["views"] += pub.views or 0
+            t["earned"] = round(t["earned"] + earned, 2)
+    return out
+
+
+_ZERO = {"published": 0, "views": 0, "earned": 0.0}
+
+
+def _summary(state: AppState, control: dict, accounts: list[dict], camps: list[Campaign]) -> dict:
+    """Resumen por plataforma (dónde subimos) y por web de campañas (para quién)."""
+    def add(rows: list[dict]) -> dict:
+        return {k: round(sum(r[k] for r in rows), 2) for k in _ZERO}
+
+    platforms = []
+    for key, name in PLATFORMS.items():
+        accs = [a for a in accounts if a["platform"] == key]
+        platforms.append({"id": key, "name": name, "on": control["platforms"][key],
+                          "ready": publisher_ready(state, key), "accounts": len(accs),
+                          "working": sum(a["state"] in ("ok", "full") for a in accs),
+                          "today": sum(a["today"] for a in accs),
+                          "scheduled": sum(max(0, a["today_planned"] - a["today"]) for a in accs),
+                          **add([a["totals"] for a in accs])})
+    sources = []
+    for key, name in SOURCES.items():
+        sources.append({"id": key, "name": name, "on": control["sources"][key],
+                        "accounts": sum(a["works_for"] in ("both", key) for a in accounts),
+                        "campaigns": sum(c.joined and c.source == key for c in camps),
+                        **add([a["totals"]["by_source"][key] for a in accounts if key in a["totals"]["by_source"]])})
+    return {"platforms": platforms, "sources": sources}
 
 
 def _clip_lang(clip: Clip, src: SourceVideo | None) -> str:
@@ -369,11 +436,13 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
     from .campaigns.topics import TOPICS
     now = now or datetime.now(UTC)
     config = load_config(state)
+    control = load_control(state)
     out_accounts: list[dict] = []
     with state.sessions() as db:
         all_accounts = db.scalars(select(Account).where(Account.status != "removed").order_by(Account.id)).all()
         live = [a for a in all_accounts if a.status == "active" and a.autopilot]
-        assigned = {a.topic for a in live if a.topic}
+        assigned = {src: assigned_topics(control, live, src) for src in (*SOURCES, None)}
+        totals = _account_totals(db)
         camps = db.scalars(select(Campaign).where(Campaign.status == "active")).all()
         camp_by_id = {c.id: c for c in camps}
         pending_manual = {c.id for c in camps if c.joined and manual_pending(c.rules, c.brief_text or "",
@@ -384,7 +453,7 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
                                                  | ((Clip.status == "candidate") & (Clip.score >= config["min_score"])))).all()
         taken: dict[int, set[int]] = {}
         for p in db.scalars(select(Publication).where(Publication.clip_id.is_not(None),
-                                                      Publication.status != "failed")):
+                                                      Publication.status.not_in(NOT_OUT))):
             taken.setdefault(p.clip_id, set()).add(p.account_id)
         brake = check_brake(state, config, now)
         for acc in all_accounts:
@@ -392,7 +461,7 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
             start, end = day_bounds(now, lang)
             when = func.coalesce(Publication.scheduled_at, Publication.published_at, Publication.created_at)
             today = db.scalars(select(Publication).where(Publication.account_id == acc.id,
-                                                         Publication.status != "failed",
+                                                         Publication.status.not_in(NOT_OUT),
                                                          when >= start, when < end)).all()
             done_today = sum(p.status in ("published", "simulated") for p in today)
             nxt = db.scalars(select(Publication).where(Publication.account_id == acc.id,
@@ -402,7 +471,7 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
                                                         Publication.status.in_(["published", "simulated"]))
                               .order_by(Publication.published_at.desc())).first()
             cap = warmup_cap(acc, config, now)
-            served = _served(acc, camps, assigned)
+            served = _served(acc, camps, assigned, control)
             usable = {c.id for c in served if c.id not in pending_manual}
             avail = 0
             for clip in ready:
@@ -414,6 +483,14 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
             # Estado en palabras: lo primero que explica por qué no sube.
             if acc.status != "active":
                 state_, why = "off", "Cuenta desconectada: hay que volver a conectarla"
+            elif control["paused"]:
+                state_, why = "paused", "Todo está en pausa"
+            elif block := account_block(control, acc):
+                state_, why = "paused", block
+            elif not served and not any(source_allowed(control, acc, s) for s in SOURCES):
+                webs = [n for s, n in SOURCES.items() if works_for(acc) in (BOTH, s)]
+                state_, why = "paused", (" y ".join(webs) + (" está apagado" if len(webs) == 1 else " están apagados")
+                                         + " en el centro de control")
             elif not acc.autopilot:
                 state_, why = "off", "Autopiloto apagado en esta cuenta"
             elif not publisher_ready(state, acc.platform):
@@ -426,7 +503,8 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
             elif len(today) >= cap:
                 state_, why = "full", f"Ya hizo sus {cap} subidas de hoy"
             elif not served:
-                state_, why = "idle", "No hay campañas unidas de su tema"
+                only = SOURCES.get(works_for(acc))
+                state_, why = "idle", "No hay campañas unidas de su tema" + (f" en {only}" if only else "")
             elif not usable:
                 state_, why = "waiting", ("Esperando que marques \"Ya las hice\" en: "
                                           + ", ".join(c.name for c in served if c.id in pending_manual))
@@ -448,8 +526,10 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
                 "id": acc.id, "platform": acc.platform, "handle": acc.handle, "language": lang,
                 "topic": acc.topic, "autopilot": acc.autopilot, "status": acc.status,
                 "today": done_today, "today_planned": len(today), "cap": cap, "daily_cap": acc.daily_cap,
-                "campaigns": [{"id": c.id, "name": c.name, "manual_pending": c.id in pending_manual}
+                "campaigns": [{"id": c.id, "name": c.name, "source": c.source, "manual_pending": c.id in pending_manual}
                               for c in served],
+                "works_for": works_for(acc), "paused": bool(acc.paused), "min_gap_minutes": acc.min_gap_minutes,
+                "totals": totals.get(acc.id, {**_ZERO, "by_source": {}}),
                 "ready_clips": avail,
                 "next": None if nxt is None else {
                     "at": _aware(nxt.scheduled_at).isoformat() if nxt.scheduled_at else None,
@@ -489,7 +569,8 @@ def accounts_board(state: AppState, now: datetime | None = None) -> dict:
                            "note": note})
     alerts = [f"{a['handle']}: {a['why']}" for a in out_accounts
               if a["state"] in ("stopped", "starving", "waiting") or (a["state"] == "off" and a["status"] != "active")]
-    return {"accounts": out_accounts, "topics": topics, "alerts": alerts, "now": now.isoformat()}
+    return {"accounts": out_accounts, "topics": topics, "alerts": alerts, "now": now.isoformat(),
+            "control": control, "summary": _summary(state, control, out_accounts, camps)}
 
 
 PER_ACCOUNT_READY = 2

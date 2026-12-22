@@ -83,6 +83,7 @@ def now_doing(state) -> dict[str, Any]:
     running = []
     with state.sessions() as db:
         for res, cur in sorted(state.worker.current.items()):
+            res = cur.get("resource", res)
             running.append({"resource": res, "resource_name": RESOURCE_NAMES.get(res, res), "kind": cur["kind"],
                             "text": describe(db, cur["kind"], cur["payload"]), "since": cur["since"]})
         queued = dict(db.execute(select(Job.kind, func.count()).where(Job.status == "queued")

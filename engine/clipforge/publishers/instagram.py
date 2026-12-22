@@ -8,6 +8,7 @@ si funcionan) con trial_params.graduation_strategy = SS_PERFORMANCE.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -57,5 +58,21 @@ async def publish_reel(http: httpx.AsyncClient, ig_user_id: str, token: str, vid
         raise InstagramError("Instagram tardó demasiado en procesar el video")
     media = _check(await http.post(f"{GRAPH}/{ig_user_id}/media_publish",
                                    data={"creation_id": container, "access_token": token}))["id"]
-    info = _check(await http.get(f"{GRAPH}/{media}", params={"fields": "permalink", "access_token": token}))
+    try:
+        info = _check(await http.get(f"{GRAPH}/{media}", params={"fields": "permalink", "access_token": token}))
+    except (InstagramError, httpx.HTTPError):
+        info = {}  # el Reel ya está publicado: no saber su enlace no puede contar como fallo
     return {"id": media, "url": info.get("permalink")}
+
+
+async def find_recent(http: httpx.AsyncClient, ig_user_id: str, token: str, caption: str,
+                      since: datetime) -> dict | None:
+    """Reel con ese texto publicado desde `since` (para no repetir una publicación cortada a mitad)."""
+    data = _check(await http.get(f"{GRAPH}/{ig_user_id}/media", params={
+        "fields": "id,caption,permalink,timestamp", "limit": 20, "access_token": token}))
+    start = (since if since.tzinfo else since.replace(tzinfo=UTC)) - timedelta(minutes=5)
+    for it in data.get("data", []):
+        when = datetime.strptime(it["timestamp"], "%Y-%m-%dT%H:%M:%S%z")
+        if when >= start and " ".join((it.get("caption") or "").split()) == " ".join(caption[:2200].split()):
+            return {"id": it["id"], "url": it.get("permalink")}
+    return None

@@ -63,16 +63,30 @@ export type PubRow = {
   dry_run: boolean; platform: string; account: string; created_at: string;
 };
 export type AccountRow = { id: number; platform: string; handle: string; language: string; status: string; daily_cap: number };
+export type PlatformId = 'youtube' | 'instagram';
+export type SourceId = 'contentrewards' | 'clipeamos';
+export type WorksFor = 'both' | SourceId;
+export type Totals = { published: number; views: number; earned: number };
+export type BoardSummary = {
+  platforms: (Totals & { id: PlatformId; name: string; on: boolean; ready: boolean; accounts: number; working: number; today: number; scheduled: number })[];
+  sources: (Totals & { id: SourceId; name: string; on: boolean; accounts: number; campaigns: number })[];
+};
+export type ControlResult = { released?: number };
+export type DeliveryGroup = {
+  campaign_id: number; campaign: string; url: string | null;
+  items: { id: number; title: string; url: string | null; account: string; platform: string; published_at: string | null }[];
+};
 export type BoardAccount = {
   id: number; platform: string; handle: string; language: string; topic: string | null; autopilot: boolean; status: string;
   today: number; today_planned: number; cap: number; daily_cap: number;
-  campaigns: { id: number; name: string; manual_pending: boolean }[]; ready_clips: number;
+  campaigns: { id: number; name: string; source: string; manual_pending: boolean }[]; ready_clips: number;
+  works_for: WorksFor; paused: boolean; min_gap_minutes: number; totals: Totals & { by_source: Record<string, Totals> };
   next: { at: string | null; title: string; clip_ready: boolean; campaign: string | null } | null;
   next_window: string | null; last_published_at: string | null; last_url: string | null;
-  state: 'ok' | 'full' | 'idle' | 'waiting' | 'starving' | 'stopped' | 'off'; why: string;
+  state: 'ok' | 'full' | 'idle' | 'waiting' | 'starving' | 'stopped' | 'off' | 'paused'; why: string;
 };
 export type BoardTopic = { topic: string; name: string; accounts: string[]; joined: string[]; available: number; ready_clips: number; covered: boolean; note: string };
-export type Board = { accounts: BoardAccount[]; topics: BoardTopic[]; alerts: string[]; now: string };
+export type Board = { accounts: BoardAccount[]; topics: BoardTopic[]; alerts: string[]; now: string; summary: BoardSummary };
 export type Activity = {
   running: { resource: string; resource_name: string; kind: string; text: string; since: string }[];
   queued: { kind: string; count: number; text: string }[]; next: string | null; paused: boolean;
@@ -126,9 +140,6 @@ export type AutopilotData = {
   dry_run: boolean; brake: string[]; has_ready: boolean;
   agenda: { id: number; title: string; account: string; platform: string; status: string; scheduled_at: string | null;
     campaign_id: number | null; clip_id: number | null; verified: string | null; url: string | null }[];
-  accounts: { id: number; handle: string; platform: string; language: string; daily_cap: number; cap_today: number;
-    min_gap_minutes: number; autopilot: boolean; status: string; topic?: string | null }[];
-  topics?: Record<string, string>;
   preview: { clip_id: number; account_id: number; campaign_id: number | null; title: string; slot: string; value: number; double_bet: boolean }[];
 };
 export type EarningsData = {

@@ -24,9 +24,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from .storage.models import Campaign, Clip, Publication, SourceVideo
+from .storage.models import BudgetSnapshot, Campaign, Clip, Job, Publication, SourceVideo
 
 log = logging.getLogger(__name__)
 
@@ -92,6 +92,15 @@ def free_gb(path: Path) -> float:
         return shutil.disk_usage(path).free / 1024**3
     except OSError:
         return 999.0
+
+
+def _prune_rows(state, now: datetime, report: Report) -> None:
+    """Historial que ya nadie lee: sin esto la base crece miles de filas al día y el dashboard se arrastra."""
+    with state.sessions.begin() as db:
+        jobs = db.execute(delete(Job).where(Job.status == "done", Job.finished_at < now - timedelta(days=14)))
+        snaps = db.execute(delete(BudgetSnapshot).where(BudgetSnapshot.at < now - timedelta(days=7)))
+        if jobs.rowcount or snaps.rowcount:
+            report.details["rows"] = jobs.rowcount + snaps.rowcount
 
 
 def run_cleanup(state, now: datetime | None = None, *, tmp_dir: Path | None = None) -> Report:
@@ -169,6 +178,8 @@ def run_cleanup(state, now: datetime | None = None, *, tmp_dir: Path | None = No
             else:
                 referenced.add(_key(p))
                 referenced.add(_key(p.with_suffix(".transcript.json")))
+
+    _prune_rows(state, now, report)
 
     ref_names = {k.rsplit(os.sep, 1)[-1].lower() for k in referenced}
     # Sueltos: archivos de media que nadie usa (restos de reintentos, zips a medias...).

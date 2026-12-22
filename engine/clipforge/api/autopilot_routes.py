@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -23,15 +22,6 @@ class AutopilotIn(BaseModel):
     warmup_days: int | None = Field(default=None, ge=0, le=60)
 
 
-class AccountSettingsIn(BaseModel):
-    daily_cap: int | None = Field(default=None, ge=0, le=20)
-    min_gap_minutes: int | None = Field(default=None, ge=30, le=1440)
-    autopilot: bool | None = None
-    language: Literal["es", "en"] | None = None
-    topic: Literal["gaming", "streamers", "music", "sports", "film", "business", "tech", "anime", "general",
-                   "none"] | None = None
-
-
 def register_autopilot_routes(app: FastAPI, state: AppState) -> None:
     @app.get("/api/autopilot")
     def get_autopilot(st: StateDep, _: ViewerDep) -> dict:
@@ -49,7 +39,7 @@ def register_autopilot_routes(app: FastAPI, state: AppState) -> None:
                          "daily_cap": a.daily_cap, "cap_today": autopilot.warmup_cap(a, config, now),
                          "min_gap_minutes": a.min_gap_minutes, "autopilot": a.autopilot, "status": a.status,
                          "topic": a.topic}
-                        for a in db.scalars(select(Account))]
+                        for a in db.scalars(select(Account).where(Account.status != "removed"))]
             ready = db.scalar(select(Clip.id).where(Clip.status == "ready").limit(1)) is not None
         preview = [{**d, "slot": d["slot"].isoformat()} for d in autopilot.plan(st, now, config)]
         from ..campaigns.topics import TOPICS
@@ -68,17 +58,6 @@ def register_autopilot_routes(app: FastAPI, state: AppState) -> None:
     def run_now(st: StateDep, _: AdminDep) -> dict:
         return {"job_id": st.queue.enqueue("autopilot", {}, resource="cpu", max_attempts=1, priority=50)}
 
-    @app.post("/api/accounts/{aid}/settings")
-    def account_settings(aid: int, body: AccountSettingsIn, st: StateDep, device: AdminDep) -> dict:
-        with st.sessions.begin() as db:
-            acc = db.get(Account, aid)
-            if acc is None:
-                raise HTTPException(404, "Cuenta inexistente")
-            for k, v in body.model_dump(exclude_none=True).items():
-                setattr(acc, k, None if (k == "topic" and v == "none") else v)
-            record(db, device.name, "account.settings", account_id=aid, **body.model_dump(exclude_none=True))
-        return {"ok": True}
-
     @app.post("/api/publications/{pid}/cancel")
     def cancel(pid: int, st: StateDep, device: AdminDep) -> dict:
         with st.sessions.begin() as db:
@@ -87,7 +66,7 @@ def register_autopilot_routes(app: FastAPI, state: AppState) -> None:
                 raise HTTPException(404, "Publicación inexistente")
             if pub.status != "pending":
                 raise HTTPException(409, "Solo se cancelan publicaciones que aún no salieron")
-            pub.status = "failed"
+            pub.status = "cancelled"
             record(db, device.name, "publish.cancelled", publication_id=pid)
         return {"ok": True}
 

@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import false, select, update
 from sqlalchemy.orm import Session
 
 from .storage.models import AuditEvent, utcnow
@@ -33,6 +33,9 @@ def _digest(prev: str, at: str, actor: str, action: str, detail: dict[str, Any])
 
 
 def record(db: Session, actor: str, action: str, **detail: Any) -> AuditEvent:
+    # Toma el turno de escritura ANTES de leer el último eslabón: dos eventos a la vez leerían el mismo
+    # y la cadena se rompería sola.
+    db.execute(update(AuditEvent).where(false()).values(actor=AuditEvent.actor))
     last = db.scalar(select(AuditEvent).order_by(AuditEvent.id.desc()).limit(1))
     prev = last.hash if last else GENESIS
     at = utcnow()

@@ -21,8 +21,9 @@ from ..backup import create_backup, new_backup_key
 from ..notify import Notifier
 from ..storage.secrets_repo import get_secret, put_secret
 from ..config import Settings
+from ..control import account_block, load_control, save_control
 from ..oauth import PROVIDERS, OAuthError, OAuthManager
-from ..publishing import make_publish_handler, make_verify_handler, resolve_media_path
+from ..publishing import make_publish_dead_hook, make_publish_handler, make_verify_handler, resolve_media_path
 from ..security.keys import is_production_grade
 from ..security.session import hash_token, new_token, write_local_token
 from ..state import AppState
@@ -32,6 +33,7 @@ from ..storage.models import Clip, SourceVideo
 from .auth import AdminDep, StateDep, ViewerDep
 from .autopilot_routes import register_autopilot_routes, register_storage_routes
 from .campaigns_routes import register_campaign_routes
+from .control_routes import register_control_routes
 from .clips_routes import register_clip_routes
 from ..campaigns.mcp_client import McpConnector, McpError
 from ..clips.llm import LocalAI
@@ -94,8 +96,10 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
                clip_deps: dict | None = None) -> FastAPI:
     settings = settings or Settings()
     state = AppState.build(settings)
-    state.worker.register("publish", make_publish_handler(state))
+    state.worker.paused = load_control(state)["paused"]  # la pausa sobrevive a un reinicio
     notifier = Notifier(state)
+    state.worker.register("publish", make_publish_handler(state, notify=notifier.send))
+    state.worker.on_dead["publish"] = make_publish_dead_hook(state)
     clip_deps = dict(clip_deps or {})
     ai = clip_deps.get("ai") or LocalAI(settings.ollama_url, settings.llm_model, settings.vision_model)
     clip_deps["ai"] = ai
@@ -365,7 +369,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
     def overview(st: StateDep, device: ViewerDep) -> dict:
         from sqlalchemy import func as _f
         with st.sessions() as db:
-            accounts = db.scalars(select(Account)).all()
+            accounts = db.scalars(select(Account.id).where(Account.status != "removed")).all()
             pubs = {k: v for k, v in db.execute(
                 select(Publication.status, _f.count()).group_by(Publication.status)).all()}
             clips = {k: v for k, v in db.execute(
@@ -413,8 +417,8 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
         with st.sessions() as db:
             return [
                 {"id": a.id, "platform": a.platform, "handle": a.handle, "language": a.language,
-                 "status": a.status, "daily_cap": a.daily_cap, "topic": a.topic}
-                for a in db.scalars(select(Account).order_by(Account.id))
+                 "status": a.status, "daily_cap": a.daily_cap, "topic": a.topic, "paused": bool(a.paused)}
+                for a in db.scalars(select(Account).where(Account.status != "removed").order_by(Account.id))
             ]
 
     @app.get("/api/publications")
@@ -453,6 +457,8 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
             account = db.get(Account, body.account_id)
             if account is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Cuenta inexistente")
+            if reason := account_block(load_control(st), account):
+                raise HTTPException(status.HTTP_409_CONFLICT, f"Esta cuenta no puede publicar ahora: {reason}")
             if body.format == "reel" and account.platform != "instagram":
                 raise HTTPException(422, "Reel solo es para Instagram")
             if body.format in {"short", "normal"} and account.platform != "youtube":
@@ -470,6 +476,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
     @app.post("/api/control/{action}")
     def control(action: Literal["pause", "resume"], st: StateDep, device: AdminDep) -> dict:
         st.worker.paused = action == "pause"
+        save_control(st, paused=st.worker.paused)
         with st.sessions.begin() as db:
             record(db, device.name, f"engine.{action}")
         return {"paused": st.worker.paused}
@@ -582,6 +589,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True,
     register_clip_routes(app, state)
     register_campaign_routes(app, state, ai, mcp, notifier.send)
     register_autopilot_routes(app, state)
+    register_control_routes(app)
     register_storage_routes(app, state)
 
     dash = settings.dashboard_dir

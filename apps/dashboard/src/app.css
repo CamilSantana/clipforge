@@ -21,6 +21,7 @@
   --font-display: 'Space Grotesk', 'Inter', system-ui, sans-serif;
 }
 
+html { color-scheme: dark; }
 html, body { background: var(--color-ink); color: #ecebf6; }
 @keyframes float { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-6px) } }
 @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
