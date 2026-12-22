@@ -80,6 +80,29 @@ Uso: deja un video tuyo o de la campaña en `%LOCALAPPDATA%\ClipForge\inbox`, en
 Pipeline → Nuevo video → Sacar clips. Los modelos de IA se guardan en `clipforge\models`.
 No se descargan videos de YouTube, Twitch, Kick, TikTok ni Instagram (sus condiciones lo prohíben).
 
+## Centro de control de cuentas (v0.8.0)
+
+Pantalla **Cuentas** del dashboard. Hay dos niveles y manda siempre el más restrictivo:
+
+- **Interruptores generales**: subir o no a YouTube e Instagram, y trabajar o no para Content Rewards y Clipeamos.
+- **Por cuenta**: Content Rewards, Clipeamos o las dos a la vez; pausa, clips al día, espera, tema, idioma,
+  autopiloto, reconectar y desconectar. Se pueden cambiar varias cuentas de una vez.
+
+Al cambiar algo, las subidas programadas que ya no encajan se sueltan y su clip vuelve a estar libre. El control
+se comprueba otra vez en el momento de subir, así que nada sale por una cuenta pausada. Las cuentas que ya
+existían empiezan en "Las dos".
+
+| Mejora del motor | Qué cambia |
+|---|---|
+| Cola con carriles (GPU, CPU, red) | Una transcripción larga ya no retrasa las subidas ni la entrega de 30 min a Content Rewards |
+| Trabajos a futuro | Ya no tapan a los que tocan ahora |
+| Subida interrumpida | Antes de repetirla se busca el video en el canal, para no publicarlo dos veces |
+| Permiso caducado | Se para solo esa cuenta, se avisa una vez y sus clips quedan libres |
+| Subidas atrasadas más de 2 h (PC apagado) | Se reprograman; no salen todas de golpe |
+| Freno automático | Cuenta solo fallos recientes; cancelar no es un fallo |
+| Pausa general | Se conserva al reiniciar |
+| Clipeamos | Su conexión es de solo lectura: cada clip publicado queda en "Por entregar" con su enlace y se avisa |
+
 ## Instalar en Windows
 
 ```powershell

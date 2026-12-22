@@ -2,9 +2,11 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import {
     api, ApiError, clearToken, getToken, saveToken,
-    type AccountRow, type Board, type BoardAccount, type Activity, type AuditRow, type ClipDetail, type ClipRow, type InboxRow, type JobRow, type Overview,
+    type AccountRow, type Board, type DeliveryGroup, type Activity, type AuditRow, type ClipDetail, type ClipRow, type InboxRow, type JobRow, type Overview,
     type PubRow, type SourceRow, type TemplateRow, type CampaignRow, type CampaignDetail, type TrendsData, type AutopilotData, type EarningsData,
   } from '#lib/api.ts';
+  import ControlCenter from '#lib/ControlCenter.svelte';
+  import { hourText, money, PUB_STATUS, TOPIC_NAMES } from '#lib/format.ts';
 
   type Tab = 'inicio' | 'pipeline' | 'clip' | 'campanas' | 'campana' | 'tendencias' | 'autopiloto' | 'cuentas' | 'publicar' | 'pagos' | 'actividad' | 'ajustes';
 
@@ -19,6 +21,7 @@
   let overview = $state<Overview | null>(null);
   let accounts = $state<AccountRow[]>([]);
   let board = $state<Board | null>(null);
+  let deliveries = $state<DeliveryGroup[]>([]);
   let activity = $state<Activity | null>(null);
   let jobs = $state<JobRow[]>([]);
   let pubs = $state<PubRow[]>([]);
@@ -34,8 +37,6 @@
   let campaignId = $state<number | null>(null);
   let campaign = $state<CampaignDetail | null>(null);
   let trendsData = $state<TrendsData | null>(null);
-  const TOPIC_NAMES: Record<string, string> = { gaming: 'Gaming', streamers: 'Streamers y podcasts', music: 'Música',
-    sports: 'Deportes', film: 'Cine y series', business: 'Negocios y finanzas', tech: 'Tecnología', anime: 'Anime', general: 'General' };
   let auto = $state<AutopilotData | null>(null);
   let earn = $state<EarningsData | null>(null);
   let devices = $state<{ id: number; name: string; scope: string; revoked: boolean; last_seen_at: string | null }[]>([]);
@@ -66,35 +67,6 @@
     const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
     return s < 60 ? `hace ${s} s` : `hace ${Math.round(s / 60)} min`;
   }
-  function hourText(iso: string | null): string {
-    if (!iso) return '';
-    const d = new Date(iso);
-    const today = new Date();
-    const tomorrow = new Date(); tomorrow.setDate(today.getDate() + 1);
-    const day = d.toDateString() === today.toDateString() ? 'hoy' : d.toDateString() === tomorrow.toDateString() ? 'mañana'
-      : d.toLocaleDateString('es-DO', { weekday: 'short', day: 'numeric' });
-    return `${day} ${d.toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' })}`;
-  }
-  const pendingCamps = $derived.by(() => {
-    const m = new Map<number, { id: number; name: string; handles: string[] }>();
-    for (const a of board?.accounts ?? []) {
-      if (a.state !== 'waiting') continue;
-      for (const c of a.campaigns) if (c.manual_pending) {
-        const e = m.get(c.id) ?? { id: c.id, name: c.name, handles: [] };
-        e.handles.push(a.handle);
-        m.set(c.id, e);
-      }
-    }
-    return [...m.values()];
-  });
-  const STATE_STYLE: Record<BoardAccount['state'], string> = {
-    ok: 'text-ok border-ok/40 bg-ok/10', full: 'text-muted border-line bg-panel2', idle: 'text-warn border-warn/40 bg-warn/10', waiting: 'text-warn border-warn/40 bg-warn/10',
-    starving: 'text-warn border-warn/40 bg-warn/10', stopped: 'text-bad border-bad/40 bg-bad/10', off: 'text-bad border-bad/40 bg-bad/10',
-  };
-  const STATE_LABEL: Record<BoardAccount['state'], string> = {
-    ok: 'Al día', full: 'Hecho por hoy', idle: 'Sin campaña', waiting: 'Te espera', starving: 'Preparando clip', stopped: 'Frenada', off: 'Apagada',
-  };
-
   const nav: { id: Tab; label: string; admin?: boolean }[] = [
     { id: 'inicio', label: 'Inicio' },
     { id: 'pipeline', label: 'Pipeline' },
@@ -108,50 +80,82 @@
     { id: 'ajustes', label: 'Ajustes', admin: true },
   ];
 
+  // Cada pantalla pide solo lo que muestra; el estado y lo que está haciendo la app, siempre.
+  async function refresh() {
+    const get = async <T,>(path: string, set: (data: T) => void) => set(await api<T>(path));
+    const now = tab;
+    const on = (...tabs: Tab[]) => tabs.includes(now);
+    const o = await api<Overview>('/api/overview');
+    const admin = o.you.scope === 'admin';
+    const jobsToDo: Promise<void>[] = [get<Activity>('/api/activity/now', (d) => (activity = d))];
+    const need = (when: boolean, load: () => Promise<void>) => { if (when) jobsToDo.push(load()); };
+    need(on('inicio', 'clip', 'publicar'), () => get<AccountRow[]>('/api/accounts', (d) => (accounts = d)));
+    need(on('cuentas'), () => get<Board>('/api/accounts/board', (d) => (board = d)));
+    need(on('inicio', 'cuentas'), () => get<DeliveryGroup[]>('/api/deliveries', (d) => (deliveries = d)));
+    need(on('inicio', 'pipeline'), () => get<ClipRow[]>('/api/clips?limit=150', (d) => (clips = d)));
+    need(on('pipeline'), () => get<PubRow[]>('/api/publications?limit=60', (d) => (pubs = d)));
+    need(on('pipeline'), () => get<SourceRow[]>('/api/sources?limit=30', (d) => (sources = d)));
+    need(on('pipeline') && !templates.length, () => get<TemplateRow[]>('/api/templates', (d) => (templates = d)));
+    need(on('pipeline') && admin, () => get<InboxRow[]>('/api/inbox', (d) => (inbox = d)));
+    need(on('inicio', 'pipeline', 'clip', 'campanas', 'campana'), () =>
+      get<{ campaigns: CampaignRow[]; clipeamos_connected: boolean }>('/api/campaigns', (d) => {
+        campaigns = d.campaigns;
+        clipeamosConnected = d.clipeamos_connected;
+      }));
+    need(on('tendencias'), () => get<TrendsData>('/api/trends', (d) => (trendsData = d)));
+    need(on('autopiloto'), () => get<AutopilotData>('/api/autopilot', (d) => (auto = d)));
+    need(on('inicio', 'pagos'), () => get<EarningsData>('/api/earnings', (d) => (earn = d)));
+    need(on('actividad'), () => get<JobRow[]>('/api/jobs?limit=30', (d) => (jobs = d)));
+    need(on('actividad') && admin, () => get<{ intact: boolean; events: AuditRow[] }>('/api/audit?limit=30', (d) => (audit = d)));
+    need(on('ajustes') && admin, () => get<typeof devices>('/api/devices', (d) => (devices = d)));
+    need(on('ajustes') && admin, () => get<typeof r2>('/api/storage/r2', (d) => (r2 = d)));
+    const wantedCampaign = campaignId, wantedClip = clipId;
+    need(on('campana') && wantedCampaign !== null, () =>
+      get<CampaignDetail>(`/api/campaigns/${wantedCampaign}`, (d) => { if (campaignId === wantedCampaign) campaign = d; }));
+    need(on('clip') && wantedClip !== null, () =>
+      get<ClipDetail>(`/api/clips/${wantedClip}`, (d) => { if (clipId === wantedClip) clip = d; }));
+    await Promise.all(jobsToDo);
+    overview = o;
+  }
+
+  let loading = false;
+  let again = false;
+  let connectionError = false; // un aviso de "eso no se pudo" no lo borra el siguiente refresco
   async function load() {
     if (!token) return;
+    if (loading) {
+      again = true; // se pidió algo mientras cargaba (otra pantalla, un cambio): se repite al acabar
+      return;
+    }
+    loading = true;
     try {
-      overview = await api<Overview>('/api/overview');
-      activity = await api<Activity>('/api/activity/now');
-      if (tab === 'cuentas' || tab === 'inicio') board = await api<Board>('/api/accounts/board');
-      [accounts, jobs, pubs, sources, clips] = await Promise.all([
-        api<AccountRow[]>('/api/accounts'),
-        api<JobRow[]>('/api/jobs?limit=30'),
-        api<PubRow[]>('/api/publications?limit=60'),
-        api<SourceRow[]>('/api/sources?limit=30'),
-        api<ClipRow[]>('/api/clips?limit=150'),
-      ]);
-      if (!templates.length) templates = await api<TemplateRow[]>('/api/templates');
-      const cs = await api<{ campaigns: CampaignRow[]; clipeamos_connected: boolean }>('/api/campaigns');
-      campaigns = cs.campaigns;
-      clipeamosConnected = cs.clipeamos_connected;
-      if (tab === 'tendencias') trendsData = await api<TrendsData>('/api/trends');
-      if (tab === 'autopiloto' || tab === 'inicio') auto = await api<AutopilotData>('/api/autopilot');
-      if (tab === 'inicio' || tab === 'pagos') earn = await api<EarningsData>('/api/earnings');
-      if (tab === 'campana' && campaignId !== null) campaign = await api<CampaignDetail>(`/api/campaigns/${campaignId}`);
-      if (overview.you.scope === 'admin') {
-        [audit, devices, inbox] = await Promise.all([
-          api<{ intact: boolean; events: AuditRow[] }>('/api/audit?limit=30'), api<typeof devices>('/api/devices'), api<InboxRow[]>('/api/inbox'),
-        ]);
-      }
-      if (tab === 'ajustes' && overview.you.scope === 'admin') r2 = await api<{ configured: boolean; bucket: string | null }>('/api/storage/r2');
-      if (tab === 'clip' && clipId !== null) clip = await api<ClipDetail>(`/api/clips/${clipId}`);
+      do {
+        again = false;
+        await refresh();
+      } while (again && token);
       updatedAt = new Date();
-      error = '';
+      if (connectionError) error = '';
+      connectionError = false;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         logout();
         error = 'La llave no es válida o fue revocada.';
       } else {
-        error = e instanceof Error ? e.message : 'No se pudo conectar con el motor';
+        error = e instanceof ApiError ? e.message : 'No hay conexión con el motor. Reintentando…';
+        connectionError = true;
       }
+    } finally {
+      loading = false;
     }
   }
 
   let timer: ReturnType<typeof setInterval>;
+  const wake = () => { if (!document.hidden) load(); };
   onMount(() => {
     load();
-    timer = setInterval(load, 5000);
+    timer = setInterval(() => { if (!document.hidden && !loading) load(); }, 5000);
+    document.addEventListener('visibilitychange', wake);
+    return () => document.removeEventListener('visibilitychange', wake);
   });
   onDestroy(() => clearInterval(timer));
 
@@ -198,20 +202,22 @@
       syncing = false;
     }
   }
-  async function act(fn: () => Promise<unknown>, ok: string) {
+  async function act(fn: () => Promise<unknown>, ok: string | (() => string)) {
     try {
       await fn();
-      notice = ok;
+      notice = typeof ok === 'string' ? ok : ok();
       error = '';
       await load();
     } catch (e) {
+      notice = '';
       error = e instanceof Error ? e.message : 'Algo falló';
     }
   }
   function go(t: Tab) {
     tab = t;
     notice = '';
-    if (t === 'tendencias' || t === 'campanas' || t === 'autopiloto' || t === 'pagos') load();
+    error = '';
+    load();
   }
   async function openClip(id: number) {
     clipId = id;
@@ -252,8 +258,6 @@
   }
 
   // ---------- Campañas ----------
-  const money = (n: number | null | undefined, d = 2) =>
-    n === null || n === undefined ? '—' : `$${n.toLocaleString('es-DO', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
   async function openCampaign(id: number, anchor?: string) {
     campaignId = id;
     campaign = null;
@@ -326,9 +330,6 @@
   async function apConfig(body: Record<string, unknown>, ok: string) {
     await act(() => api('/api/autopilot', { method: 'POST', body: JSON.stringify(body) }), ok);
   }
-  async function accSettings(id: number, body: Record<string, unknown>) {
-    await act(() => api(`/api/accounts/${id}/settings`, { method: 'POST', body: JSON.stringify(body) }), 'Cuenta actualizada.');
-  }
 
   // ---------- Tendencias ----------
   let kwText = $state('');
@@ -390,6 +391,10 @@
     const s = overview?.setup;
     if (!s) return [];
     const list: Tap[] = [];
+    const lost = accounts.filter((a) => a.status !== 'active');
+    if (lost.length) list.push({ title: `Reconectar ${lost.length} cuenta(s)`, sub: 'Perdieron el permiso y no suben nada', cta: 'Ver', dot: '#F87171', run: () => go('cuentas') });
+    const toDeliver = deliveries.reduce((n, g) => n + g.items.length, 0);
+    if (toDeliver) list.push({ title: `Entregar ${toDeliver} clip(s) en Clipeamos`, sub: 'Ya publicados: falta pegar su enlace', cta: 'Ver', dot: '#22D3EE', run: () => go('cuentas') });
     if (!s.youtube_app) list.push({ title: 'Crear la app de Google', sub: 'Para subir a YouTube', cta: 'Configurar', dot: '#7C5CFF', run: () => go('cuentas') });
     else if (!accounts.some((a) => a.platform === 'youtube')) list.push({ title: 'Conectar YouTube', sub: 'Inicia sesión en Google', cta: 'Conectar', dot: '#7C5CFF', run: () => connect('youtube') });
     if (!s.instagram_app) list.push({ title: 'Crear la app de Meta', sub: 'Para publicar en Instagram', cta: 'Configurar', dot: '#22D3EE', run: () => go('cuentas') });
@@ -726,7 +731,7 @@
               {#each pubs.slice(0, 20) as p (p.id)}
                 <div class="flex items-center justify-between gap-3 text-[13px]">
                   <span class="truncate">{p.title}</span>
-                  <span class="shrink-0 text-muted">{p.platform} · {p.account} · {p.status === 'simulated' ? 'ensayo' : p.status}
+                  <span class="shrink-0 text-muted">{p.platform} · {p.account} · {PUB_STATUS[p.status] ?? p.status}
                     {#if p.url}· <a class="text-lilac hover:underline" href={p.url} target="_blank" rel="noopener noreferrer">ver</a>{/if}</span>
                 </div>
               {/each}
@@ -1055,32 +1060,10 @@
             {/if}
             <p class="text-[12px] text-muted">Horas de oro (hora de tu audiencia): 12–14 y 18–22. Cuentas nuevas empiezan con 1 clip al día y suben poco a poco durante {auto.config.warmup_days} días.</p>
           </div>
-          <div class="{panel} flex min-w-0 flex-[2_1_420px] flex-col gap-3">
-            <h2 class="font-semibold">Ritmo por cuenta</h2>
-            {#each auto.accounts as a (a.id)}
-              <div class="flex flex-wrap items-center gap-3 rounded-[14px] border border-[#2A2840] bg-[#191830] p-3 text-[13px]">
-                <span class="grid size-[34px] shrink-0 place-items-center rounded-[10px] text-xs font-bold text-ink {a.platform === 'youtube' ? 'bg-[#F87171]' : 'bg-[#C084FC]'}">{a.platform === 'youtube' ? 'YT' : 'IG'}</span>
-                <div class="flex min-w-0 flex-1 flex-col"><span class="font-semibold">{a.handle}</span><span class="text-muted">hoy {a.cap_today} de {a.daily_cap} · cada {Math.round(a.min_gap_minutes / 60 * 10) / 10} h · {a.language === 'en' ? 'inglés' : 'español'}{a.topic ? ` · ${TOPIC_NAMES[a.topic] ?? a.topic}` : ''}</span></div>
-                {#if isAdmin}
-                  <select class="{input} w-20" value={a.daily_cap} onchange={(e) => accSettings(a.id, { daily_cap: Number((e.target as HTMLSelectElement).value) })} aria-label="Clips al día">
-                    {#each [0, 1, 2, 3, 4, 5, 6, 8, 10] as n (n)}<option value={n}>{n}/día</option>{/each}
-                  </select>
-                  <select class="{input} w-24" value={a.min_gap_minutes} onchange={(e) => accSettings(a.id, { min_gap_minutes: Number((e.target as HTMLSelectElement).value) })} aria-label="Separación">
-                    {#each [60, 120, 180, 240, 360] as n (n)}<option value={n}>cada {n / 60} h</option>{/each}
-                  </select>
-                  <select class="{input} w-44" value={a.topic ?? 'none'} onchange={(e) => accSettings(a.id, { topic: (e.target as HTMLSelectElement).value })} aria-label="Tema del canal">
-                    <option value="none">Sin tema (todo)</option>
-                    {#each Object.entries(TOPIC_NAMES) as [k, v] (k)}<option value={k}>{v}</option>{/each}
-                  </select>
-                  <select class="{input} w-24" value={a.language} onchange={(e) => accSettings(a.id, { language: (e.target as HTMLSelectElement).value })} aria-label="Idioma">
-                    <option value="en">Inglés</option><option value="es">Español</option>
-                  </select>
-                  <button class="min-h-10 rounded-xl border px-3 {a.autopilot ? 'border-ok/40 text-ok' : 'border-line text-muted'}" onclick={() => accSettings(a.id, { autopilot: !a.autopilot })}>{a.autopilot ? 'Auto' : 'Manual'}</button>
-                {/if}
-              </div>
-            {:else}
-              <p class="text-sm text-muted">Conecta una cuenta para que el autopiloto tenga dónde publicar.</p>
-            {/each}
+          <div class="{panel} flex min-w-0 flex-[2_1_420px] flex-col items-start gap-3">
+            <h2 class="font-semibold">Ajustes de cada cuenta</h2>
+            <p class="text-sm text-muted">Tope diario, separación, tema, idioma, pausa y para qué web trabaja cada cuenta están ahora juntos en Cuentas.</p>
+            <button class={btn} onclick={() => go('cuentas')}>Abrir Cuentas</button>
           </div>
         </section>
         <section class="{panel} flex flex-col gap-3">
@@ -1095,7 +1078,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2 text-[13px]">
               <span class="min-w-0 truncate">{p.title} <span class="text-muted">· {p.account}</span></span>
               <span class="flex shrink-0 items-center gap-2 text-muted">{when(p.scheduled_at)} ·
-                <span class={p.status === 'failed' ? 'text-bad' : p.status === 'pending' ? 'text-cyan' : 'text-ok'}>{p.status === 'simulated' ? 'ensayo' : p.status === 'pending' ? 'programada' : p.status}</span>
+                <span class={p.status === 'failed' ? 'text-bad' : p.status === 'pending' ? 'text-cyan' : p.status === 'cancelled' || p.status === 'released' ? 'text-muted' : 'text-ok'}>{PUB_STATUS[p.status] ?? p.status}</span>
                 {#if p.verified}<span>· verificado: {p.verified}</span>{/if}
                 {#if p.url}<a class="text-lilac hover:underline" href={p.url} target="_blank" rel="noopener noreferrer">ver</a>{/if}
                 {#if isAdmin && p.status === 'pending'}<button class="text-bad hover:underline" onclick={() => act(() => api(`/api/publications/${p.id}/cancel`, { method: 'POST' }), 'Publicación cancelada.')}>cancelar</button>{/if}
@@ -1189,75 +1172,12 @@
       {/if}
 
       {#if tab === 'cuentas'}
-        <section class="{panel} flex flex-col gap-3">
-          <h2 class="font-semibold">Cuentas</h2>
-          {#if board?.alerts.length}
-            <div class="flex flex-col gap-1 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn" role="status">
-              {#each pendingCamps as pc (pc.id)}
-                <p>⚠ <button type="button" class="cursor-pointer font-semibold underline hover:text-cyan" onclick={() => openCampaign(pc.id, 'reglas-tuyas')}>{pc.name}</button> espera que marques "Ya las hice" ({pc.handles.join(', ')})</p>
-              {/each}
-              {#each board.accounts.filter((a) => a.state === 'starving' || a.state === 'stopped') as a (a.id)}<p>⚠ {a.handle}: {a.why}</p>{/each}
-            </div>
-          {/if}
-          {#if board}
-            <div class="grid gap-3 md:grid-cols-2">
-              {#each board.accounts as a (a.id)}
-                <div class="flex flex-col gap-2 rounded-xl border border-[#2A2840] bg-[#191830] p-3.5">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="flex min-w-0 items-center gap-2">
-                      <span class="rounded-md bg-panel2 px-2 py-0.5 text-xs uppercase text-lilac">{a.platform}</span>
-                      <span class="truncate font-semibold">{a.handle}</span>
-                    </span>
-                    <span class="shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-semibold {STATE_STYLE[a.state]}">{STATE_LABEL[a.state]}</span>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span class="rounded-full border border-cyan/40 bg-cyan/10 px-2 py-0.5 text-cyan">{a.topic ? (TOPIC_NAMES[a.topic] ?? a.topic) : 'Sin tema'}</span>
-                    {#each a.campaigns as c (c.id)}
-                      <button type="button" class="cursor-pointer rounded-full border border-line px-2 py-0.5 hover:border-cyan hover:text-cyan {c.manual_pending ? 'text-warn' : 'text-muted'}" title={c.manual_pending ? 'Abrir sus tareas manuales' : 'Abrir la campaña'} onclick={() => openCampaign(c.id, c.manual_pending ? 'reglas-tuyas' : undefined)}>{c.name}{c.manual_pending ? ' ⏳' : ''}</button>
-                    {:else}
-                      <span class="text-muted">Sin campañas de su tema</span>
-                    {/each}
-                  </div>
-                  <div class="flex items-center gap-3">
-                    <div class="flex gap-1" aria-label="Subidas de hoy">
-                      {#each Array(Math.max(a.cap, a.today_planned)) as _, i (i)}
-                        <span class="h-2.5 w-7 rounded-full {i < a.today ? 'bg-ok' : i < a.today_planned ? 'bg-cyan/60' : 'bg-panel2'}"></span>
-                      {/each}
-                    </div>
-                    <span class="text-sm"><b>{a.today}</b> de {a.cap} subidos hoy{a.today_planned > a.today ? ` · ${a.today_planned - a.today} programado` : ''}{a.cap < a.daily_cap ? ` · calentando, sube a ${a.daily_cap}` : ''}</span>
-                  </div>
-                  <div class="text-sm">
-                    {#if a.next}
-                      <p>⏰ Próxima subida: <b>{hourText(a.next.at)}</b> {a.next.clip_ready ? '· clip listo ✓' : '· clip editándose'}</p>
-                      <p class="truncate text-muted">“{a.next.title}”{a.next.campaign ? ` · ${a.next.campaign}` : ''}</p>
-                    {:else if a.next_window}
-                      <p>⏰ Próxima ventana: <b>{hourText(a.next_window)}</b> · {a.ready_clips} clip(s) listos para ella</p>
-                    {/if}
-                    <p class="text-[13px] {a.state === 'ok' || a.state === 'full' ? 'text-muted' : 'text-warn'}">{a.why}</p>
-                    {#if a.last_url}
-                      <p class="text-[13px] text-muted">Último: <a class="text-cyan underline" href={a.last_url} target="_blank" rel="noopener noreferrer">{hourText(a.last_published_at)}</a></p>
-                    {/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {:else}
-            {#each accounts as a (a.id)}
-              <div class="flex items-center justify-between rounded-xl border border-[#2A2840] bg-[#191830] px-3 py-2.5">
-                <span><span class="mr-2 rounded-md bg-panel2 px-2 py-0.5 text-xs uppercase text-lilac">{a.platform}</span>{a.handle}</span>
-                <span class="text-sm {a.status === 'active' ? 'text-ok' : 'text-warn'}">{statusText[a.status] ?? a.status}</span>
-              </div>
-            {:else}
-              <p class="text-sm text-muted">Aún no hay cuentas conectadas.</p>
-            {/each}
-          {/if}
-          {#if isAdmin}
-            <div class="flex flex-wrap gap-2">
-              <button class={btn} disabled={!overview?.setup?.youtube_app} onclick={() => connect('youtube')}>Conectar YouTube</button>
-              <button class={btn} disabled={!overview?.setup?.instagram_app} onclick={() => connect('instagram')}>Conectar Instagram</button>
-            </div>
-          {/if}
-        </section>
+        {#if board}
+          <ControlCenter {board} {deliveries} {isAdmin} {act} {connect} {openCampaign}
+            canConnect={{ youtube: overview?.setup?.youtube_app ?? false, instagram: overview?.setup?.instagram_app ?? false }} />
+        {:else}
+          <p class="text-muted">Cargando cuentas…</p>
+        {/if}
         {#if board}
           <section class="{panel} flex flex-col gap-3">
             <h2 class="font-semibold">Temas: qué tienes cubierto</h2>

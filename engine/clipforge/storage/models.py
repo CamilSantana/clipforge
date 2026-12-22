@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
@@ -47,10 +48,12 @@ class Account(Base):
     external_id: Mapped[str] = mapped_column(String(128))
     handle: Mapped[str] = mapped_column(String(128))
     language: Mapped[str] = mapped_column(String(8), default="es")
-    status: Mapped[str] = mapped_column(String(16), default="active")  # active | paused | needs_reauth
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active | needs_reauth | removed
     daily_cap: Mapped[int] = mapped_column(Integer, default=3)
     min_gap_minutes: Mapped[int] = mapped_column(Integer, default=180)  # ritmo seguro entre publicaciones
     autopilot: Mapped[bool] = mapped_column(Boolean, default=True)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False)  # pausa de limo: no sale nada, ni lo programado
+    works_for: Mapped[str] = mapped_column(String(24), default="both")  # contentrewards | clipeamos | both
     topic: Mapped[str | None] = mapped_column(String(16), nullable=True)  # gaming | music | ... (campaigns.topics)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -69,6 +72,7 @@ class Secret(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
+    __table_args__ = (Index("ix_jobs_claim", "status", "resource", "priority", "run_after"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     kind: Mapped[str] = mapped_column(String(48))
     resource: Mapped[str] = mapped_column(String(16), default="cpu")  # "cpu" | "gpu" | "net"
@@ -87,13 +91,16 @@ class Job(Base):
 
 class Publication(Base):
     __tablename__ = "publications"
+    __table_args__ = (Index("ix_publications_account_status", "account_id", "status"),
+                      Index("ix_publications_clip", "clip_id"))
     id: Mapped[int] = mapped_column(primary_key=True)
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
     title: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(Text, default="")
     video_path: Mapped[str] = mapped_column(Text)
     format: Mapped[str] = mapped_column(String(16), default="short")  # short | normal | reel
-    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending|published|failed|simulated
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    # pending | published | simulated | failed | cancelled (la quitó limo) | released (se soltó: clip libre)
     external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     url: Mapped[str | None] = mapped_column(Text, nullable=True)
     dry_run: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -101,10 +108,13 @@ class Publication(Base):
     campaign_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     views: Mapped[int | None] = mapped_column(Integer, nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Se marca justo antes de subir: si el motor se cae a mitad, se busca el video en el canal antes de repetir.
+    upload_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verified: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok | fallo | ensayo
     auto: Mapped[bool] = mapped_column(Boolean, default=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    cr_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ensayo|enviado|tarde|detenido
+    cr_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # ensayo | enviado | enviado_sin_confirmar | no_aparece | tarde | detenido | por_enviar (Clipeamos, a mano)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -142,6 +152,7 @@ class SourceVideo(Base):
 
 class Clip(Base):
     __tablename__ = "clips"
+    __table_args__ = (Index("ix_clips_status_score", "status", "score"), Index("ix_clips_source", "source_id"))
     id: Mapped[int] = mapped_column(primary_key=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"))
     start: Mapped[float] = mapped_column()
@@ -195,6 +206,7 @@ class BudgetSnapshot(Base):
     """Presupuesto gastado en el tiempo: sirve para la 'carrera de presupuesto'."""
 
     __tablename__ = "budget_snapshots"
+    __table_args__ = (Index("ix_budget_snapshots_campaign_at", "campaign_id", "at"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id"))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -232,6 +244,7 @@ class PublicationMetric(Base):
     """Foto de métricas de una publicación a 1 h, 24 h, 72 h y 7 días."""
 
     __tablename__ = "publication_metrics"
+    __table_args__ = (Index("ix_publication_metrics_pub_at", "publication_id", "at"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     publication_id: Mapped[int] = mapped_column(ForeignKey("publications.id"))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

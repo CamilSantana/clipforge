@@ -21,7 +21,14 @@ from ..storage.models import Job, utcnow
 
 RESOURCES = {"cpu", "gpu", "net"}
 CONCURRENCY = {"cpu": 2, "gpu": 1, "net": 3}
-LEASE = timedelta(minutes=15)
+# Corto y renovado por un latido (Worker): si el motor se cae, el trabajo vuelve a la cola en minutos.
+LEASE = timedelta(minutes=5)
+# De cada grupo solo corre un trabajo a la vez: los de campañas tocan las mismas filas, y una sola
+# descarga grande a la vez deja siempre sitio en "net" para publicar y entregar.
+EXCLUSIVE = (
+    frozenset({"campaigns_sync", "cr_briefs", "cr_autojoin", "sources_scan"}),
+    frozenset({"source_import"}),
+)
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -49,13 +56,22 @@ class JobQueue:
             db.flush()
             return job.id
 
-    def recover_stale(self) -> int:
-        """Devuelve a la cola los trabajos que quedaron a medias."""
+    def renew(self, job_id: int) -> None:
+        """Latido: el trabajo sigue vivo, se alarga su lease."""
+        with self._sessions.begin() as db:
+            db.execute(update(Job).where(Job.id == job_id, Job.status == "running")
+                       .values(lease_until=utcnow() + LEASE))
+
+    def recover_stale(self, alive: frozenset[int] | set[int] = frozenset()) -> int:
+        """Devuelve a la cola los trabajos que quedaron a medias. `alive` = los que este mismo motor
+        sigue ejecutando (tras suspender el PC su lease puede haber vencido sin que se cayera nada)."""
         now = utcnow()
         with self._sessions.begin() as db:
             rows = db.scalars(select(Job).where(Job.status == "running")).all()
             n = 0
             for job in rows:
+                if job.id in alive:
+                    continue
                 if _aware(job.lease_until) is None or _aware(job.lease_until) < now:
                     job.status, job.lease_until = "queued", None
                     job.last_error = "Recuperado tras un cierre inesperado"
@@ -65,17 +81,17 @@ class JobQueue:
     def claim(self, resource: str) -> Job | None:
         now = utcnow()
         with self._sessions.begin() as db:
-            running = db.scalar(select(func.count()).select_from(Job)
-                                .where(Job.status == "running", Job.resource == resource))
-            if running >= CONCURRENCY[resource]:
+            running = db.execute(select(Job.kind, Job.resource).where(Job.status == "running")).all()
+            if sum(r == resource for _, r in running) >= CONCURRENCY[resource]:
                 return None
-            candidates = db.scalars(
-                select(Job).where(Job.status == "queued", Job.resource == resource)
-                .order_by(Job.priority, Job.id).limit(10)
-            ).all()
-            for job in candidates:
-                if _aware(job.run_after) > now:
-                    continue
+            kinds = {k for k, _ in running}
+            blocked = set().union(*(group for group in EXCLUSIVE if group & kinds))
+            # La fecha se filtra en SQL: si no, los trabajos programados para más tarde (métricas a 7 días,
+            # subidas de mañana) llenan la lista de candidatos y tapan a los que ya tocan.
+            query = select(Job).where(Job.status == "queued", Job.resource == resource, Job.run_after <= now)
+            if blocked:
+                query = query.where(Job.kind.not_in(blocked))
+            for job in db.scalars(query.order_by(Job.priority, Job.run_after, Job.id).limit(10)).all():
                 # Reclamo atómico: solo gana quien cambia el estado.
                 res = db.execute(update(Job).where(Job.id == job.id, Job.status == "queued")
                                  .values(status="running", attempts=Job.attempts + 1,
@@ -100,6 +116,12 @@ class JobQueue:
             else:
                 job.status, job.run_after = "queued", utcnow() + backoff(job.attempts)
             return job.status
+
+    def kill(self, job_id: int) -> None:
+        """Lo da por muerto sin más reintentos (error que no se arregla solo)."""
+        with self._sessions.begin() as db:
+            job = db.get(Job, job_id)
+            job.status, job.finished_at = "dead", utcnow()
 
     def open_failures(self, hours: int = 48) -> list[Job]:
         """Fallos que siguen importando: de las últimas `hours` horas y sin una ejecución posterior

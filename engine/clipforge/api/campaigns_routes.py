@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import statistics
 from datetime import datetime
 from typing import Literal
 
@@ -16,9 +15,9 @@ from ..campaigns import radar, trends
 from ..campaigns.manual import manual_hash, manual_pending, manual_rules
 from ..campaigns.compliance import check
 from ..campaigns.rules import Rules
-from ..campaigns.sync import learn_from_rejection, read_rules, upsert_campaign
+from ..campaigns.sync import learn_from_rejection, upsert_campaign
 from ..state import AppState
-from ..storage.models import Account, BudgetSnapshot, Campaign, Publication, Rejection
+from ..storage.models import Account, BudgetSnapshot, Campaign, Rejection
 from ..storage.secrets_repo import get_secret, put_secret
 from .auth import AdminDep, StateDep, ViewerDep
 
@@ -96,13 +95,13 @@ def campaign_dict(c: Campaign, rank: dict | None = None, full: bool = False) -> 
 
 
 def register_campaign_routes(app: FastAPI, state: AppState, ai, mcp, notify) -> None:
-    def ranked(db) -> list[dict]:
+    def ranked(db, only: int | None = None) -> list[dict]:
+        snapshots = radar.recent_snapshots(db)
         medians = median_views(db)
         mine = {a.platform for a in db.scalars(select(Account).where(Account.status == "active"))}
         out = []
-        for c in db.scalars(select(Campaign)):
-            snaps = [(s.at, s.spent) for s in db.scalars(
-                select(BudgetSnapshot).where(BudgetSnapshot.campaign_id == c.id).order_by(BudgetSnapshot.at))]
+        for c in db.scalars(select(Campaign) if only is None else select(Campaign).where(Campaign.id == only)):
+            snaps = snapshots.get(c.id, [])
             rank = radar.rank_campaign(campaign_dict(c) | {"deadline": c.deadline}, medians, mine, snaps)
             out.append(campaign_dict(c, rank))
         out.sort(key=lambda d: (d["rank"]["score"], d["rank"]["potential_per_clip"]), reverse=True)
@@ -120,7 +119,7 @@ def register_campaign_routes(app: FastAPI, state: AppState, ai, mcp, notify) -> 
             c = db.get(Campaign, cid)
             if c is None:
                 raise HTTPException(404, "Campaña inexistente")
-            rank = next((r["rank"] for r in ranked(db) if r["id"] == cid), None)
+            rank = next((r["rank"] for r in ranked(db, only=cid)), None)
             out = campaign_dict(c, rank, full=True)
             out["rejections"] = [{"reason": r.reason, "rule": r.rule, "at": _iso(r.at), "clip_id": r.clip_id}
                                  for r in db.scalars(select(Rejection).where(Rejection.campaign_id == cid)

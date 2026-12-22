@@ -1,8 +1,9 @@
-"""Publicación manual (fase 1). En modo ensayo se simula todo y queda registrado."""
+"""Publicación en YouTube e Instagram. En modo ensayo se simula todo y queda registrado."""
 
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,14 +12,23 @@ from typing import Any
 import httpx
 
 from .audit import record
+from .control import SOURCES, account_block, load_control, release_conflicts, source_allowed
 from .jobs.worker import PermanentError
 from .media_probe import ProbeError, check_for_format, probe
 from .publishers import youtube
 from .state import AppState
-from .storage.models import Account, Clip, Publication, SourceVideo
+from .storage.models import Account, Campaign, Clip, Publication, SourceVideo
 from .storage.secrets_repo import get_secret
 
+log = logging.getLogger("clipforge.publishing")
 VIDEO_EXT = {".mp4", ".mov"}
+# Una subida automática que se quedó atrás (PC apagado, motor en pausa) se suelta y se vuelve a
+# programar: si no, al encender el PC saldrían todas de golpe y fuera de hora.
+LATE_LIMIT = timedelta(hours=2)
+
+# Categoría de YouTube según el tema del canal o de la campaña (ids oficiales de videoCategories).
+YOUTUBE_CATEGORY = {"gaming": "20", "streamers": "24", "music": "10", "sports": "17", "film": "1",
+                    "business": "22", "tech": "28", "anime": "1", "general": "24"}
 
 
 def r2_config(state: AppState):
@@ -41,19 +51,42 @@ def resolve_media_path(state: AppState, relative: str) -> Path:
     return path
 
 
-def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None):
+def make_publish_dead_hook(state: AppState):
+    """Si el trabajo de subir muere, la publicación no puede quedarse "pendiente" para siempre."""
+    def on_dead(payload: dict[str, Any], error: str) -> None:
+        with state.sessions.begin() as db:
+            pub = db.get(Publication, payload.get("publication_id"))
+            if pub is not None and pub.status == "pending":
+                pub.status = "failed"
+                record(db, "worker", "publish.failed", publication_id=pub.id, error=error[:200])
+    return on_dead
+
+
+def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None, notify=None):
     client = http or httpx.AsyncClient(timeout=httpx.Timeout(60, read=300))
 
     async def handle(payload: dict[str, Any]) -> dict[str, Any]:
         with state.sessions() as db:
             pub = db.get(Publication, payload["publication_id"])
             account = db.get(Account, pub.account_id) if pub else None
+            camp = db.get(Campaign, pub.campaign_id) if pub and pub.campaign_id else None
         if pub is None or account is None:
             raise PermanentError("Publicación o cuenta inexistente")
         if pub.status != "pending":
             return {"skipped": f"publicación en estado {pub.status}"}  # cancelada o ya hecha
-        if account.status != "active":
-            raise PermanentError("La cuenta no está activa")
+        # Última palabra del centro de control, por si cambió después de programarla.
+        control = load_control(state)
+        reason = account_block(control, account)
+        if reason is None and camp is not None and not source_allowed(control, account, camp.source):
+            reason = f"La cuenta ya no trabaja para {SOURCES.get(camp.source, camp.source)}"
+        due = pub.scheduled_at if pub.scheduled_at is None or pub.scheduled_at.tzinfo else (
+            pub.scheduled_at.replace(tzinfo=UTC))
+        if reason is None and pub.auto and pub.upload_started_at is None and due is not None \
+                and datetime.now(UTC) - due > LATE_LIMIT:
+            reason = "Se pasó su hora; el autopiloto la vuelve a programar"
+        if reason is not None:
+            _finish(pub.id, "released", actor_detail={"reason": reason})
+            return {"released": reason}
         path = Path(pub.video_path)
         if not path.is_file():
             raise PermanentError("El archivo de video ya no existe")
@@ -73,10 +106,40 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
             return {"simulated": True}
 
         if account.platform == "youtube":
-            return await _publish_youtube(pub, account)
-        if account.platform == "instagram":
-            return await _publish_instagram(pub, account)
-        raise PermanentError(f"Plataforma no soportada: {account.platform}")
+            out = await _publish_youtube(pub, account, camp)
+        elif account.platform == "instagram":
+            out = await _publish_instagram(pub, account)
+        else:
+            raise PermanentError(f"Plataforma no soportada: {account.platform}")
+        if camp is not None and camp.source == "clipeamos" and out.get("url"):
+            await _tell(f"Clip publicado para Clipeamos ({camp.name}). Entrega este enlace: {out['url']}")
+        return out
+
+    async def _tell(text: str) -> None:
+        if notify is None:
+            return
+        try:
+            await notify(text)
+        except httpx.HTTPError:  # un aviso fallido no puede repetir una subida ya hecha
+            log.warning("No se pudo enviar el aviso")
+
+    async def _needs_reauth(pub: Publication, account: Account, exc: Exception) -> dict[str, Any]:
+        """El permiso caducó: se para solo esta cuenta, se sueltan sus subidas y se avisa una vez."""
+        with state.sessions.begin() as db:
+            acc = db.get(Account, account.id)
+            first = acc.status == "active"
+            acc.status = "needs_reauth"
+            record(db, "worker", "account.needs_reauth", account=account.handle)
+            db.flush()
+            released = release_conflicts(db, load_control(state), "worker", [account.id])
+        if first:
+            await _tell(f"{account.handle}: {exc}. ClipForge soltó sus {len(released)} subida(s) programada(s). "
+                        "Vuelve a conectarla en Cuentas.")
+        return {"needs_reauth": account.handle, "released": len(released)}
+
+    def _mark_started(pub: Publication) -> None:
+        with state.sessions.begin() as db:
+            db.get(Publication, pub.id).upload_started_at = datetime.now(UTC)
 
     async def _publish_instagram(pub: Publication, account: Account) -> dict[str, Any]:
         from .publishers import instagram
@@ -89,18 +152,26 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
                      or get_secret(db, state.vault, f"account:{account.id}", "page_token"))
         if not token:
             raise PermanentError("La cuenta de Instagram no está conectada")
+        if pub.upload_started_at is not None:
+            try:
+                found = await instagram.find_recent(client, account.external_id, token, _ig_caption(pub),
+                                                    pub.upload_started_at)
+            except instagram.InstagramAuthError as exc:
+                return await _needs_reauth(pub, account, exc)
+            if found:
+                _finish(pub.id, "published", external_id=found["id"], url=found.get("url"),
+                        published_at=pub.upload_started_at, actor_detail={"platform": "instagram", "account": account.handle, "recovered": True})
+                return found
         r2 = R2(cfg, client)
         key = f"tmp/{pub.id}-{secrets.token_hex(8)}.mp4"
         await r2.put_file(Path(pub.video_path), key)
         try:
-            caption = "\n\n".join(x for x in (pub.title, pub.description) if x)
+            caption = _ig_caption(pub)
+            _mark_started(pub)
             out = await instagram.publish_reel(client, account.external_id, token, r2.get_url(key), caption,
                                                trial=bool(getattr(pub, "trial", False)))
         except instagram.InstagramAuthError as exc:
-            with state.sessions.begin() as db:
-                db.get(Account, account.id).status = "needs_reauth"
-                record(db, "worker", "account.needs_reauth", account=account.handle)
-            raise PermanentError(str(exc)) from exc
+            return await _needs_reauth(pub, account, exc)
         except instagram.InstagramError as exc:
             raise PermanentError(str(exc)) from exc
         finally:
@@ -112,7 +183,7 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
                 actor_detail={"platform": "instagram", "account": account.handle})
         return out
 
-    async def _publish_youtube(pub: Publication, account: Account) -> dict[str, Any]:
+    async def _publish_youtube(pub: Publication, account: Account, camp: Campaign | None) -> dict[str, Any]:
         with state.sessions() as db:
             cid = get_secret(db, state.vault, "app:youtube", "client_id")
             sec = get_secret(db, state.vault, "app:youtube", "client_secret")
@@ -125,29 +196,41 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
         try:
             token = await youtube.access_token(client, cid, sec, refresh)
         except youtube.YouTubeAuthError as exc:
-            with state.sessions.begin() as db:
-                db.get(Account, account.id).status = "needs_reauth"
-                record(db, "worker", "account.needs_reauth", account=account.handle)
-            raise PermanentError(str(exc)) from exc
+            return await _needs_reauth(pub, account, exc)
+        if pub.upload_started_at is not None:
+            # Un intento anterior llegó a empezar. Se mira el canal antes de repetir, para no duplicar.
+            vid = await youtube.find_recent(client, token, pub.title, pub.upload_started_at)
+            if vid:
+                return _published_youtube(pub, account, vid, recovered=True)
+        _mark_started(pub)
+        topic = (camp.topic if camp else None) or account.topic
         video = await youtube.upload(client, token, youtube.UploadRequest(
             path=Path(pub.video_path), title=pub.title, description=pub.description,
-            language=(account.language or None), audio_language=audio_lang))
-        vid = video["id"]
+            language=(account.language or None), audio_language=audio_lang,
+            category_id=YOUTUBE_CATEGORY.get(topic or "", "24")))
+        return _published_youtube(pub, account, video["id"])
+
+    def _published_youtube(pub: Publication, account: Account, vid: str, recovered: bool = False) -> dict[str, Any]:
         url = f"https://www.youtube.com/shorts/{vid}" if pub.format == "short" else f"https://youtu.be/{vid}"
         _finish(pub.id, "published", external_id=vid, url=url,
-                actor_detail={"platform": "youtube", "account": account.handle})
+                published_at=pub.upload_started_at if recovered else None,
+                actor_detail={"platform": "youtube", "account": account.handle, "recovered": recovered})
         return {"video_id": vid, "url": url}
 
     def _finish(pub_id: int, status: str, *, external_id: str | None = None, url: str | None = None,
-                actor_detail: dict[str, Any]) -> None:
+                published_at: datetime | None = None, actor_detail: dict[str, Any]) -> None:
         with state.sessions.begin() as db:
             pub = db.get(Publication, pub_id)
             pub.status = status
             if external_id:
                 pub.external_id, pub.url = external_id, url
             if status in {"published", "simulated"}:
-                pub.published_at = datetime.now(UTC)
-            needs_cr = status in {"published", "simulated"} and pub.campaign_id is not None
+                pub.published_at = published_at or datetime.now(UTC)
+            camp = db.get(Campaign, pub.campaign_id) if pub.campaign_id else None
+            source = camp.source if camp is not None and status in {"published", "simulated"} else None
+            if source == "clipeamos":
+                # Su conexión oficial es de solo lectura: el enlace lo entrega limo (bandeja "Por entregar").
+                pub.cr_status = "por_enviar" if status == "published" else "ensayo"
             if status in {"published", "simulated"} and pub.clip_id:
                 clip = db.get(Clip, pub.clip_id)
                 if clip is not None:
@@ -156,7 +239,7 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
         if status == "published":
             from .learning import schedule_metrics
             schedule_metrics(state, pub_id)
-        if needs_cr:
+        if source == "contentrewards":
             # Content Rewards exige enviar el post en 30 min: va con prioridad alta.
             state.queue.enqueue("cr_submit", {"publication_id": pub_id}, resource="net", priority=10,
                                 max_attempts=3, delay=timedelta(minutes=1))
@@ -166,6 +249,10 @@ def make_publish_handler(state: AppState, http: httpx.AsyncClient | None = None)
                                 delay=timedelta(minutes=0 if status == "simulated" else 10), max_attempts=4)
 
     return handle
+
+
+def _ig_caption(pub: Publication) -> str:
+    return "\n\n".join(x for x in (pub.title, pub.description) if x)
 
 
 def make_verify_handler(state: AppState, http: httpx.AsyncClient | None = None):

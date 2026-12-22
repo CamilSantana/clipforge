@@ -92,3 +92,150 @@ def test_old_failures_do_not_alert(state):
         db.add(Job(kind="render", payload={}, resource="cpu", status="dead", attempts=1, last_error="nuevo"))
     fails = state.queue.open_failures()
     assert [j.last_error for j in fails] == ["nuevo"]
+
+
+def test_future_jobs_do_not_hide_due_ones(tmp_path):
+    """Fallo real del 15-dic: 88 lecturas de vistas a futuro tapaban los trabajos que ya tocaban."""
+    q, _ = make_queue(tmp_path)
+    for _i in range(30):
+        q.enqueue("metrics", resource="net", delay=timedelta(days=7))
+    due = q.enqueue("trends_scan", resource="net")
+    assert q.claim("net").id == due
+
+
+def test_long_gpu_job_does_not_delay_uploads(tmp_path):
+    q, _ = make_queue(tmp_path)
+    worker = Worker(q, tmp_path, min_free_gb=0.001)
+    order = []
+
+    async def main():
+        uploaded = asyncio.Event()
+
+        async def transcribe(_):
+            await asyncio.wait_for(uploaded.wait(), 5)  # solo termina si la subida corre a la vez
+            order.append("transcribe")
+
+        async def publish(_):
+            order.append("publish")
+            uploaded.set()
+
+        worker.register("transcribe", transcribe)
+        worker.register("publish", publish)
+        q.enqueue("transcribe", resource="gpu")
+        q.enqueue("publish", resource="net")
+        run = asyncio.create_task(worker.run_forever(idle_seconds=0.01))
+        while len(order) < 2:
+            await asyncio.sleep(0.01)
+        worker.stop()
+        await run
+
+    asyncio.run(asyncio.wait_for(main(), 10))
+    assert order == ["publish", "transcribe"]
+
+
+def test_local_ai_waits_for_the_gpu_outside_gpu_jobs(tmp_path):
+    """Whisper y Qwen no caben juntos en 8 GB: un brief no puede cargar Qwen mientras se transcribe."""
+    import httpx
+
+    from clipforge.clips.llm import LocalAI
+    q, _ = make_queue(tmp_path)
+    worker = Worker(q, tmp_path, min_free_gb=0.001)
+    busy = {"gpu": False}
+
+    def ollama(request):
+        assert not busy["gpu"]
+        return httpx.Response(200, json={"response": "{}"})
+
+    async def main():
+        ai = LocalAI("http://127.0.0.1:1", "m", "v", httpx.AsyncClient(transport=httpx.MockTransport(ollama)))
+        done = []
+
+        async def transcribe(_):
+            busy["gpu"] = True
+            await asyncio.sleep(0.2)
+            busy["gpu"] = False
+            await ai.extract_brief("x", {})  # desde la GPU no se espera a sí mismo
+            done.append(1)
+
+        async def brief(_):
+            assert await ai.extract_brief("x", {}) == {}
+            done.append(1)
+
+        worker.register("transcribe", transcribe)
+        worker.register("cr_briefs", brief)
+        q.enqueue("transcribe", resource="gpu")
+        q.enqueue("cr_briefs", resource="net")
+        run = asyncio.create_task(worker.run_forever(idle_seconds=0.01))
+        while len(done) < 2:
+            await asyncio.sleep(0.01)
+        worker.stop()
+        await run
+
+    asyncio.run(asyncio.wait_for(main(), 10))
+
+
+def test_only_one_download_and_one_campaign_job_at_a_time(tmp_path):
+    q, _ = make_queue(tmp_path)
+    for kind in ("source_import", "source_import", "campaigns_sync", "cr_briefs"):
+        q.enqueue(kind, resource="net")
+    last = q.enqueue("publish", resource="net")
+    assert {q.claim("net").kind, q.claim("net").kind} == {"source_import", "campaigns_sync"}
+    assert q.claim("net").id == last
+
+
+def test_own_running_jobs_are_not_recovered(tmp_path):
+    q, sessions = make_queue(tmp_path)
+    job_id = q.enqueue("render")
+    q.claim("cpu")
+    with sessions.begin() as db:
+        db.get(Job, job_id).lease_until = utcnow() - timedelta(hours=3)  # el PC estuvo suspendido
+    assert q.recover_stale(alive={job_id}) == 0
+    q.renew(job_id)
+    assert q.recover_stale() == 0
+
+
+def test_dead_hook_runs_for_permanent_errors(tmp_path):
+    q, sessions = make_queue(tmp_path)
+    worker = Worker(q, tmp_path, min_free_gb=0.001)
+    seen = []
+    worker.on_dead["nada"] = lambda payload, error: seen.append((payload, error))
+    job = q.enqueue("nada", {"a": 1})
+    asyncio.run(worker.run_once())
+    assert seen and seen[0][0] == {"a": 1}
+    with sessions() as db:
+        assert db.get(Job, job).finished_at is not None
+
+
+def test_audit_chain_survives_simultaneous_writers(state):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from clipforge.audit import record, verify_chain
+
+    def write(i):
+        with state.sessions.begin() as db:
+            record(db, "hilo", "prueba", n=i)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(write, range(80)))
+    with state.sessions() as db:
+        assert verify_chain(db) == (True, None)
+
+
+def test_old_database_gets_new_columns_and_indexes(tmp_path):
+    from sqlalchemy import inspect, text
+
+    from clipforge.storage.models import Account
+    path = tmp_path / "old.db"
+    engine = make_engine(path)
+    with engine.begin() as c:
+        c.execute(text("DROP INDEX ix_jobs_claim"))
+        for col in ("paused", "works_for"):
+            c.execute(text(f"ALTER TABLE accounts DROP COLUMN {col}"))
+        c.execute(text("INSERT INTO accounts (platform, external_id, handle, language, status, daily_cap, "
+                       "min_gap_minutes, autopilot, created_at) VALUES ('youtube','a','@a','en','active',3,180,1,"
+                       "'2026-12-01 00:00:00')"))
+    engine.dispose()
+    engine = make_engine(path)
+    assert "ix_jobs_claim" in {i["name"] for i in inspect(engine).get_indexes("jobs")}
+    with make_sessionmaker(engine)() as db:
+        acc = db.query(Account).one()
+        assert acc.works_for == "both" and acc.paused is False

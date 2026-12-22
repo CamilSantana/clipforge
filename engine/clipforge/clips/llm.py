@@ -10,10 +10,13 @@ from __future__ import annotations
 import base64
 import json
 import logging
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+from ..jobs.worker import GPU_GATE
 
 log = logging.getLogger("clipforge.llm")
 
@@ -79,7 +82,9 @@ class LocalAI:
         }
         if images:
             body["images"] = images
-        resp = await self.http.post(f"{self.base_url}/api/generate", json=body)
+        gate = GPU_GATE.get()  # espera su turno si Whisper está usando la GPU
+        async with gate if gate is not None else nullcontext():
+            resp = await self.http.post(f"{self.base_url}/api/generate", json=body)
         resp.raise_for_status()
         return json.loads(_strip_think(resp.json()["response"]))
 

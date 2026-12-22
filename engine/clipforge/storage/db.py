@@ -16,7 +16,7 @@ def make_engine(db_path: Path) -> Engine:
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA foreign_keys=ON")
-        cur.execute("PRAGMA busy_timeout=5000")
+        cur.execute("PRAGMA busy_timeout=30000")
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.close()
 
@@ -45,6 +45,8 @@ def add_missing_columns(engine: Engine) -> None:
                     val = col.default.arg
                     default = f" DEFAULT {int(val) if isinstance(val, bool) else repr(val)}"
                 conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl}{default}'))
+            for index in table.indexes:
+                index.create(conn, checkfirst=True)  # create_all no toca las tablas que ya existían
 
 
 def make_sessionmaker(engine: Engine) -> sessionmaker[Session]:
